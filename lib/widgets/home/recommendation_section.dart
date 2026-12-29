@@ -181,14 +181,16 @@ class _RecommendationSectionState extends ConsumerState<RecommendationSection> {
               // Previous child sits behind, current child sizes the Stack — top-aligned
               // crossfade without parking the old grid at the bottom of the new one.
               layoutBuilder: (currentChild, previousChildren) {
-                return Stack(
-                  alignment: Alignment.topCenter,
-                  children: [
-                    ...previousChildren.map(
-                      (c) => Positioned.fill(child: c),
-                    ),
-                    if (currentChild != null) currentChild,
-                  ],
+                return ClipRect(
+                  child: Stack(
+                    alignment: Alignment.topCenter,
+                    children: [
+                      ...previousChildren.map(
+                        (c) => Positioned(top: 0, left: 0, right: 0, child: c),
+                      ),
+                      if (currentChild != null) currentChild,
+                    ],
+                  ),
                 );
               },
               child: KeyedSubtree(
@@ -503,7 +505,7 @@ class HomeRecommendCard extends ConsumerStatefulWidget {
     required this.emby,
     this.maxPosterHeight,
     this.useHomeTypography = false,
-    this.showCaption = false,
+    this.showCaption = true,
     this.tvMode = false,
     this.onOpenDetail,
     this.imageUrl,
@@ -575,17 +577,13 @@ class _HomeRecommendCardState extends ConsumerState<HomeRecommendCard> {
         final memCacheW =
             isTv ? TvImageCache.memCachePx(context, posterW) : null;
 
-        // 静态 badge 层 — 永不随 hover 重建
+        // 静态 badge 层 — v2.1 Clean Poster Rule: 单角最多 1 枚克制胶囊（新入库或评分），
+        // 不再在左上角叠类型标签抢夺海报视觉。
         final recentWindow = Duration(
           days: ref.read(settingsServiceProvider).recentAddedWindowDays,
         );
         final showRecent = item.isRecentlyAdded(recentWindow);
         final staticBadges = [
-          Positioned(
-            top: badgeInset,
-            left: badgeInset,
-            child: HomeMediaTypeBadge(label: item.mediaTypeLabel),
-          ),
           if (showRecent)
             Positioned(
               top: badgeInset,
@@ -598,7 +596,7 @@ class _HomeRecommendCardState extends ConsumerState<HomeRecommendCard> {
               right: badgeInset,
               child: HomeRatingBadge(
                 label: item.mediaCardRatingText!,
-                showStar: pc,
+                showStar: true,
               ),
             ),
         ];
@@ -637,7 +635,7 @@ class _HomeRecommendCardState extends ConsumerState<HomeRecommendCard> {
               HoverAnimatedBackground(
                 hovered: _hovered,
                 image: posterImage,
-                scrim: pc
+                scrim: (!captionBelow && pc)
                     ? homeMediaBackdropScrim(HomeMediaScrimShape.poster)
                     : null,
                 restOpacity: HomeGlassTokens.mediaRestOpacity(
@@ -646,25 +644,17 @@ class _HomeRecommendCardState extends ConsumerState<HomeRecommendCard> {
                 ),
                 hoverOpacity: 1.0,
                 restDarken: HomeLayout.pcRecommendUniformDarken,
-                hoverDarken: 0.02,
+                hoverDarken: 0.0,
               ),
             ...staticBadges,
             if (!captionBelow) _PosterTitleFooterOverlay(item: item),
-            if (pc && !isTv && !captionBelow)
+            if (pc && !isTv)
               _RecommendHoverOverlay(
                 hovered: _hovered,
                 item: item,
                 emby: emby,
                 canPlay: canPlay,
                 playInset: playInset,
-              ),
-            if (canPlay && !pc && !widget.tvMode)
-              Positioned(
-                right: playInset,
-                bottom: playInset,
-                child: _GlassPlayButton(
-                  onTap: () => playMediaFromCard(context, emby, item),
-                ),
               ),
           ],
         );
@@ -679,21 +669,17 @@ class _HomeRecommendCardState extends ConsumerState<HomeRecommendCard> {
                   onExit: (_) => _hovered.value = false,
                   child: ValueListenableBuilder<bool>(
                     valueListenable: _hovered,
-                    // Card lifts out of the shelf on hover — scale + rise only,
-                    // no shadow (DESIGN.md: depth via tonal layers, hover = scale).
+                    // Card subtly scales on hover — poised in-place without
+                    // shifting off the row baseline (DESIGN.md v2.1).
                     builder: (context, hovered, child) {
                       final d = AppMotion.effectiveDuration(context, AppMotion.base);
+                      final motion = AppMotion.animationsEnabled(context);
                       return AnimatedScale(
-                        scale: hovered ? 1.04 : 1.0,
+                        scale: (motion && hovered) ? 1.03 : 1.0,
                         duration: d,
                         curve: AppMotion.decelerate,
                         alignment: Alignment.center,
-                        child: AnimatedSlide(
-                          offset: hovered ? const Offset(0, -0.025) : Offset.zero,
-                          duration: d,
-                          curve: AppMotion.decelerate,
-                          child: child,
-                        ),
+                        child: child,
                       );
                     },
                     child: _HomePosterFrame(
@@ -723,10 +709,11 @@ class _HomeRecommendCardState extends ConsumerState<HomeRecommendCard> {
                   : TextStyle(
                       fontSize: HomeLayout.posterTitleFontSize,
                       height: HomeLayout.posterTitleLineHeight,
-                      fontWeight: FontWeight.w400,
+                      fontWeight: FontWeight.w600,
                       color: cs.onSurface,
                     ),
             ),
+            const SizedBox(height: HomeLayout.posterTitleSubtitleGap),
             if (pc)
               PosterGenreMeta(
                 item: item,
@@ -741,7 +728,6 @@ class _HomeRecommendCardState extends ConsumerState<HomeRecommendCard> {
                   fontSize: HomeLayout.posterSubtitleFontSize,
                   height: HomeLayout.posterSubtitleLineHeight,
                   fontWeight: FontWeight.w500,
-                  // 0.24 (px-equivalent) 太宽，副文案在小字号下显疏；统一 0.02em 节奏。
                   letterSpacing: 0,
                   color: cs.onSurfaceVariant,
                 ),
@@ -820,39 +806,6 @@ class _PosterImage extends StatelessWidget {
     return ColoredBox(
       color: cs.surfaceContainerHighest,
       child: Icon(Icons.movie, color: cs.outline, size: 28),
-    );
-  }
-}
-
-class _GlassPlayButton extends StatelessWidget {
-  const _GlassPlayButton({required this.onTap});
-
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    return posterPlayControlShell(
-      Material(
-        color: HomeGlassTokens.playControlFill(cs),
-        shape: CircleBorder(
-          side: BorderSide(color: HomeGlassTokens.playControlBorder(cs)),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: onTap,
-          customBorder: const CircleBorder(),
-          child: SizedBox(
-            width: 32,
-            height: 32,
-            child: Icon(
-              Icons.play_arrow_rounded,
-              size: 18,
-              color: HomeGlassTokens.playControlIcon(cs, filled: false),
-            ),
-          ),
-        ),
-      ),
     );
   }
 }

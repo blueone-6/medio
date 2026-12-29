@@ -16,6 +16,8 @@ class PlayerGestureLayer extends StatelessWidget {
     this.onHoldSpeedChanged,
     this.isPlaying = true,
     this.player,
+    this.seekChapterPreviewBuilder,
+    this.imageHeaders = const <String, String>{},
   });
 
   final Widget child;
@@ -30,6 +32,9 @@ class PlayerGestureLayer extends StatelessWidget {
   final void Function(bool active)? onHoldSpeedChanged;
   final bool isPlaying;
   final dynamic player;
+  final ({String? title, String? imageUrl})? Function(Duration target)?
+      seekChapterPreviewBuilder;
+  final Map<String, String> imageHeaders;
 
   @override
   Widget build(BuildContext context) => child;

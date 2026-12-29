@@ -1,11 +1,19 @@
+import 'dart:ui' show ImageFilter;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/layout/platform_layout.dart';
+import '../../core/theme/app_colors.dart';
+import '../../core/theme/app_radius.dart';
 import '../../models/emby/emby_media_item.dart';
 import '../../providers/emby_provider.dart';
+import '../../utils/user_facing_error.dart';
 import '../empty_state_view.dart';
 import '../loading_indicator.dart';
+import '../tv/tv_focus_ring.dart';
+import 'player_hud_surface.dart';
 
 /// Widget that performs layout but skips painting — used to hide the episode
 /// list while scroll alignment is in progress without paying the paint cost of
@@ -271,14 +279,24 @@ class _PlayerEpisodePanelState extends ConsumerState<PlayerEpisodePanel> {
   }
 
   Widget _buildRangeChip({
+    required PlayerColors palette,
     required int start,
     required int end,
     required bool selected,
     required VoidCallback onTap,
   }) {
     return Material(
-      color: selected ? const Color(0x28FFFFFF) : const Color(0x0FFFFFFF),
-      borderRadius: BorderRadius.circular(8),
+      color: selected
+          ? palette.accent.withValues(alpha: 0.18)
+          : const Color(0x12FFFFFF),
+      shape: RoundedRectangleBorder(
+        borderRadius: AppRadius.smR,
+        side: BorderSide(
+          color: selected
+              ? palette.accent.withValues(alpha: 0.48)
+              : palette.hudBorder,
+        ),
+      ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
@@ -287,7 +305,7 @@ class _PlayerEpisodePanelState extends ConsumerState<PlayerEpisodePanel> {
           child: Text(
             '$start-$end',
             style: TextStyle(
-              color: selected ? const Color(0xFFE8E8E8) : const Color(0x99E8E8E8),
+              color: selected ? palette.accent : palette.foregroundDim,
               fontSize: 12.5,
               fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
               fontFeatures: const [FontFeature.tabularFigures()],
@@ -299,6 +317,7 @@ class _PlayerEpisodePanelState extends ConsumerState<PlayerEpisodePanel> {
   }
 
   Widget _buildSeasonAndRangeRow({
+    required PlayerColors palette,
     required List<EmbyMediaItem> seasons,
     required List<EmbyMediaItem>? episodes,
   }) {
@@ -313,7 +332,8 @@ class _PlayerEpisodePanelState extends ConsumerState<PlayerEpisodePanel> {
       seasonControl = Text(
         _seasonLabel(seasons.first, 0),
         style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-              color: const Color(0x99E8E8E8),
+              color: palette.foregroundDim,
+              fontWeight: FontWeight.w500,
             ),
       );
     } else {
@@ -355,10 +375,12 @@ class _PlayerEpisodePanelState extends ConsumerState<PlayerEpisodePanel> {
                             final r = ranges[i];
                             final selected = activeRange == r.start;
                             return _buildRangeChip(
+                              palette: palette,
                               start: r.start,
                               end: r.end,
                               selected: selected,
-                              onTap: () => _jumpToEpisodeRange(episodeList, r.start),
+                              onTap: () =>
+                                  _jumpToEpisodeRange(episodeList, r.start),
                             );
                           },
                         ),
@@ -379,30 +401,41 @@ class _PlayerEpisodePanelState extends ConsumerState<PlayerEpisodePanel> {
     final seriesId = widget.episode.seriesId;
     if (seriesId == null) return const SizedBox.shrink();
 
+    final palette = context.playerColors;
+    final isTv = context.inputModality == InputModality.dpad;
     final seasonsAsync = ref.watch(embySeasonsProvider(seriesId));
     final episodesAsync = ref.watch(embyEpisodesProvider(_selectedSeasonId));
     final panelWidth = widget.mobileLayout
         ? MediaQuery.sizeOf(context).width
-        : (MediaQuery.sizeOf(context).width * 0.38).clamp(280.0, 360.0);
+        : (MediaQuery.sizeOf(context).width * 0.36).clamp(300.0, 380.0);
 
-    final panel = Material(
-      color: const Color(0xEE101010),
-      elevation: widget.mobileLayout ? 0 : 12,
-      shadowColor: Colors.black54,
-      borderRadius: widget.mobileLayout
-          ? (widget.centeredSheet
-              ? BorderRadius.circular(16)
-              : const BorderRadius.vertical(top: Radius.circular(16)))
-          : const BorderRadius.horizontal(left: Radius.circular(16)),
-      clipBehavior: Clip.antiAlias,
-      child: SafeArea(
-        // Centered sheet is already inset from screen edges — skip horizontal
-        // safe padding so the panel content stays visually centered in landscape.
-        left: !widget.mobileLayout || !widget.centeredSheet,
-        top: widget.mobileLayout,
-        right: !widget.centeredSheet,
-        bottom: widget.centeredSheet,
-        child: Column(
+    final borderRadius = widget.mobileLayout
+        ? (widget.centeredSheet
+            ? AppRadius.lgR
+            : const BorderRadius.vertical(top: Radius.circular(16)))
+        : const BorderRadius.horizontal(left: Radius.circular(16));
+
+    final panel = Theme(
+      data: playerCinemaTheme(context),
+      child: ClipRRect(
+        borderRadius: borderRadius,
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+          child: Material(
+            color: palette.panel.withValues(alpha: 0.90),
+            shape: RoundedRectangleBorder(
+              borderRadius: borderRadius,
+              side: BorderSide(color: palette.hudBorder),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: SafeArea(
+              // Centered sheet is already inset from screen edges — skip horizontal
+              // safe padding so the panel content stays visually centered in landscape.
+              left: !widget.mobileLayout || !widget.centeredSheet,
+              top: widget.mobileLayout,
+              right: !widget.centeredSheet,
+              bottom: widget.centeredSheet,
+              child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Padding(
@@ -414,9 +447,9 @@ class _PlayerEpisodePanelState extends ConsumerState<PlayerEpisodePanel> {
                             widget.episode.seriesName?.trim().isNotEmpty == true
                                 ? widget.episode.seriesName!.trim()
                                 : '选集',
-                            style: const TextStyle(
-                              color: Color(0xFFE8E8E8),
-                              fontSize: 16,
+                            style: TextStyle(
+                              color: palette.foreground,
+                              fontSize: isTv ? 18 : 16,
                               fontWeight: FontWeight.w600,
                             ),
                             maxLines: 1,
@@ -424,15 +457,20 @@ class _PlayerEpisodePanelState extends ConsumerState<PlayerEpisodePanel> {
                           ),
                         ),
                         Material(
-                          color: const Color(0x1AFFFFFF),
-                          borderRadius: BorderRadius.circular(10),
+                          color: const Color(0x18FFFFFF),
+                          borderRadius: AppRadius.smR,
                           child: InkWell(
-                            borderRadius: BorderRadius.circular(10),
+                            borderRadius: AppRadius.smR,
                             onTap: widget.onClose,
-                            child: const SizedBox(
-                              width: 36, height: 36,
+                            child: SizedBox(
+                              width: 36,
+                              height: 36,
                               child: Center(
-                                child: Icon(Icons.close_rounded, color: Color(0xFFE8E8E8), size: 20),
+                                child: Icon(
+                                  Icons.close_rounded,
+                                  color: palette.foreground,
+                                  size: 20,
+                                ),
                               ),
                             ),
                           ),
@@ -441,45 +479,49 @@ class _PlayerEpisodePanelState extends ConsumerState<PlayerEpisodePanel> {
                     ),
                   ),
                   seasonsAsync.when(
-                      data: (raw) {
-                        final sorted = [...raw]
-                          ..sort(
-                            (a, b) => (a.indexNumber ?? 1 << 20)
-                                .compareTo(b.indexNumber ?? 1 << 20),
-                          );
-                        if (sorted.isEmpty) return const SizedBox.shrink();
-                        final episodes = episodesAsync.asData?.value;
-                        return _buildSeasonAndRangeRow(
-                          seasons: sorted,
-                          episodes: episodes,
+                    data: (raw) {
+                      final sorted = [...raw]
+                        ..sort(
+                          (a, b) => (a.indexNumber ?? 1 << 20)
+                              .compareTo(b.indexNumber ?? 1 << 20),
                         );
-                      },
-                      loading: () => const SizedBox(
-                        height: 36,
-                        child: Center(
-                          child: SizedBox(
-                            width: 20,
-                            height: 20,
-                            child: CircularProgressIndicator(strokeWidth: 2),
+                      if (sorted.isEmpty) return const SizedBox.shrink();
+                      final episodes = episodesAsync.asData?.value;
+                      return _buildSeasonAndRangeRow(
+                        palette: palette,
+                        seasons: sorted,
+                        episodes: episodes,
+                      );
+                    },
+                    loading: () => SizedBox(
+                      height: 36,
+                      child: Center(
+                        child: SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: palette.accent,
                           ),
                         ),
                       ),
-                      error: (_, __) => const SizedBox.shrink(),
                     ),
+                    error: (_, __) => const SizedBox.shrink(),
+                  ),
                   const SizedBox(height: 8),
-                  const Divider(height: 1, color: Color(0x14FFFFFF)),
+                  Divider(height: 1, color: palette.hudBorder),
                   Expanded(
                     child: episodesAsync.when(
                       data: (raw) {
                         final list = _sortedEpisodes(raw);
                         if (list.isEmpty) {
-                          return const Center(
+                          return Center(
                             child: EmptyStateView(
                               compact: true,
                               icon: Icons.video_library_outlined,
                               title: '本季暂无分集',
-                              iconColor: Colors.white54,
-                              titleStyle: TextStyle(color: Colors.white54),
+                              iconColor: palette.foregroundFaint,
+                              titleStyle: TextStyle(color: palette.foregroundDim),
                             ),
                           );
                         }
@@ -496,16 +538,18 @@ class _PlayerEpisodePanelState extends ConsumerState<PlayerEpisodePanel> {
                               final e = list[i];
                               final isPlaying = e.id == widget.playingEpisodeId;
                               final epNum = e.indexNumber ?? i + 1;
-                              final title = e.name.trim().isEmpty ? '第 $epNum 集' : e.name.trim();
-                              return Material(
+                              final title = e.name.trim().isEmpty
+                                  ? '第 $epNum 集'
+                                  : e.name.trim();
+                              final row = Material(
                                 color: isPlaying
-                                    ? const Color(0x18FFFFFF)
+                                    ? palette.accent.withValues(alpha: 0.14)
                                     : Colors.transparent,
                                 child: DecoratedBox(
                                   decoration: const BoxDecoration(
                                     border: Border(
                                       bottom: BorderSide(
-                                        color: Color(0x18FFFFFF),
+                                        color: Color(0x0EFFFFFF),
                                         width: 1,
                                       ),
                                     ),
@@ -514,30 +558,62 @@ class _PlayerEpisodePanelState extends ConsumerState<PlayerEpisodePanel> {
                                     episodeNumber: epNum,
                                     title: title,
                                     isPlaying: isPlaying,
+                                    isTv: isTv,
                                     onTap: isPlaying
                                         ? null
                                         : () => widget.onSelectEpisode(e.id),
                                   ),
                                 ),
                               );
+                              if (!isTv || isPlaying) return row;
+                              return TvFocusRing(
+                                borderRadius: 0,
+                                scaleFocused: false,
+                                onActivate: () => widget.onSelectEpisode(e.id),
+                                child: row,
+                              );
                             },
                           ),
                         );
                       },
-                      loading: () => const LoadingIndicator(),
+                      loading: () => LoadingIndicator(
+                        foregroundColor: palette.foreground,
+                        indicatorColor: palette.accent,
+                      ),
                       error: (err, _) => Center(
                         child: Padding(
-                          padding: const EdgeInsets.all(16),
-                          child: Text(
-                            '$err',
-                            style: const TextStyle(color: Colors.white54),
-                            textAlign: TextAlign.center,
+                          padding: const EdgeInsets.all(20),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                userFacingMessage(err),
+                                style: TextStyle(
+                                  color: palette.foregroundDim,
+                                  fontSize: 13.5,
+                                ),
+                                textAlign: TextAlign.center,
+                              ),
+                              const SizedBox(height: 12),
+                              TextButton(
+                                onPressed: () => ref.invalidate(
+                                  embyEpisodesProvider(_selectedSeasonId),
+                                ),
+                                child: Text(
+                                  '重试',
+                                  style: TextStyle(color: palette.accent),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ),
                     ),
                   ),
                 ],
+              ),
+            ),
+          ),
         ),
       ),
     );
@@ -568,7 +644,7 @@ class _PlayerEpisodePanelState extends ConsumerState<PlayerEpisodePanel> {
   }
 }
 
-/// Episode row for the player panel — plain index number, high-contrast text.
+/// Episode row for the player panel — tabular index number, accent active state.
 class _PlayerEpisodeRow extends StatelessWidget {
   static const _numberColumnWidth = 44.0;
 
@@ -576,22 +652,23 @@ class _PlayerEpisodeRow extends StatelessWidget {
     required this.episodeNumber,
     required this.title,
     this.isPlaying = false,
+    this.isTv = false,
     this.onTap,
   });
 
   final int episodeNumber;
   final String title;
   final bool isPlaying;
+  final bool isTv;
   final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
-    final numberColor = isPlaying
-        ? const Color(0xFFE8E8E8)
-        : const Color(0x99E8E8E8);
+    final palette = context.playerColors;
+    final numberColor = isPlaying ? palette.accent : palette.foregroundDim;
     final titleColor = isPlaying
-        ? const Color(0xFFE8E8E8)
-        : const Color(0xCCE8E8E8);
+        ? palette.accent
+        : palette.foreground.withValues(alpha: 0.88);
 
     return InkWell(
       onTap: onTap,
@@ -611,14 +688,14 @@ class _PlayerEpisodeRow extends StatelessWidget {
                   softWrap: false,
                   style: TextStyle(
                     color: numberColor,
-                    fontSize: 15,
+                    fontSize: isTv ? 16 : 15,
                     fontWeight: FontWeight.w600,
                     height: 1.2,
                     fontFeatures: const [FontFeature.tabularFigures()],
                   ),
                 ),
               ),
-              const SizedBox(width: 12),
+              const SizedBox(width: 10),
               Expanded(
                 child: Text(
                   title,
@@ -626,12 +703,20 @@ class _PlayerEpisodeRow extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: titleColor,
-                    fontSize: 14,
+                    fontSize: isTv ? 15.5 : 14,
                     fontWeight: isPlaying ? FontWeight.w600 : FontWeight.w400,
                     height: 1.25,
                   ),
                 ),
               ),
+              if (isPlaying) ...[
+                const SizedBox(width: 8),
+                Icon(
+                  Icons.graphic_eq_rounded,
+                  size: 16,
+                  color: palette.accent,
+                ),
+              ],
             ],
           ),
         ),
@@ -656,6 +741,7 @@ class _PlayerSeasonMenu extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final palette = context.playerColors;
     final idx = sortedSeasons.indexWhere((s) => s.id == effectiveSeasonId);
     final safeIdx = idx >= 0 ? idx : 0;
     final currentLabel = seasonLabel(sortedSeasons[safeIdx], safeIdx);
@@ -663,11 +749,14 @@ class _PlayerSeasonMenu extends StatelessWidget {
     return MenuAnchor(
       consumeOutsideTap: true,
       style: MenuStyle(
-        backgroundColor: const WidgetStatePropertyAll(Color(0xFF212121)),
+        backgroundColor: WidgetStatePropertyAll(palette.panelRaised),
         surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
         elevation: const WidgetStatePropertyAll(4),
         shape: WidgetStatePropertyAll(
-          RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(10),
+            side: BorderSide(color: palette.hudBorder),
+          ),
         ),
         padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(vertical: 4)),
         minimumSize: const WidgetStatePropertyAll(Size(160, 0)),
@@ -675,12 +764,15 @@ class _PlayerSeasonMenu extends StatelessWidget {
       menuChildren: [
         for (var i = 0; i < sortedSeasons.length; i++)
           MenuItemButton(
+            style: MenuItemButton.styleFrom(
+              foregroundColor: palette.foreground,
+            ),
             leadingIcon: SizedBox(
               width: 22,
               child: Align(
                 alignment: Alignment.centerLeft,
                 child: sortedSeasons[i].id == effectiveSeasonId
-                    ? const Icon(Icons.check, size: 18, color: Color(0xFFE8E8E8))
+                    ? Icon(Icons.check, size: 18, color: palette.accent)
                     : const SizedBox.shrink(),
               ),
             ),
@@ -691,6 +783,14 @@ class _PlayerSeasonMenu extends StatelessWidget {
             child: Text(
               seasonLabel(sortedSeasons[i], i),
               overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: sortedSeasons[i].id == effectiveSeasonId
+                    ? palette.accent
+                    : palette.foreground,
+                fontWeight: sortedSeasons[i].id == effectiveSeasonId
+                    ? FontWeight.w600
+                    : FontWeight.w400,
+              ),
             ),
           ),
       ],
@@ -716,14 +816,14 @@ class _PlayerSeasonMenu extends StatelessWidget {
                   Text(
                     currentLabel,
                     style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                          color: const Color(0xFFE8E8E8),
+                          color: palette.foreground,
                         ),
                   ),
                   const SizedBox(width: 2),
                   Icon(
                     menuController.isOpen ? Icons.expand_less : Icons.expand_more,
                     size: 20,
-                    color: const Color(0x99E8E8E8),
+                    color: palette.foregroundDim,
                   ),
                 ],
               ),

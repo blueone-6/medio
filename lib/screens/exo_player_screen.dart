@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -8,8 +9,11 @@ import 'package:screen_brightness/screen_brightness.dart';
 
 import '../core/logging/app_log.dart';
 import '../core/logging/perf.dart';
+import '../core/player/chapter_timeline.dart';
+import '../core/player/danmaku/danmaku_session_controller.dart';
 import '../core/player/episode_navigation.dart';
 import '../core/player/exo/exo_network_error.dart';
+import '../core/player/exo/exo_perf_event.dart';
 import '../core/player/exo/exo_player_bridge.dart';
 import '../core/player/exo/exo_track_selection.dart';
 import '../core/player/exo/subtitle_text_parse.dart';
@@ -18,6 +22,7 @@ import '../core/player/external_cdn_headers.dart';
 import '../core/player/hold_speed.dart';
 import '../core/player/netdisk_transport.dart';
 import '../core/player/netdisk_types.dart';
+import '../core/player/playback_prewarm.dart';
 import '../core/player/playback_resume.dart';
 import '../core/player/player_av_sync.dart';
 import '../core/player/player_codec_error.dart';
@@ -25,13 +30,17 @@ import '../core/player/player_home_refresh.dart';
 import '../core/player/player_volume_memory.dart';
 import '../core/player/reopen_backoff.dart';
 import '../core/player/seek_step.dart';
+import '../core/player/skip_intro_outro.dart';
 import '../core/player/subtitle_offset.dart';
+import '../core/player/subtitle_style_config.dart';
 import '../core/player/tv_exo/tv_exo_video_view.dart';
+import '../core/player/unsupported_video.dart';
 import '../core/theme/app_colors.dart';
 import '../core/tv/tv_remote_actions.dart' show TvRemoteActions;
 import '../models/emby/emby_media_item.dart';
 import '../models/emby/emby_playback_info.dart';
 import '../models/emby/emby_subtitle_option.dart';
+import '../platform/android_pip.dart';
 import '../providers/settings_provider.dart';
 import '../services/emby_service.dart';
 import '../utils/playback_http_headers.dart';
@@ -39,11 +48,17 @@ import '../utils/player_route.dart';
 import '../widgets/error_view.dart';
 import '../widgets/loading_indicator.dart';
 import '../widgets/player/buffering_indicator.dart';
+import '../widgets/player/danmaku_overlay.dart';
 import '../widgets/player/exo_player_controls.dart';
 import '../widgets/player/exo_subtitle_overlay.dart';
+import '../widgets/player/next_episode_card.dart';
 import '../widgets/player/player_episode_panel.dart';
 import '../widgets/player/player_gesture_mobile.dart';
+import '../widgets/player/player_hud_surface.dart';
 import '../widgets/player/player_top_info.dart';
+import '../widgets/player/skip_intro_pill.dart';
+import '../widgets/player/skip_settings_sheet.dart';
+import '../widgets/player/subtitle_style_sheet.dart';
 
 /// Android phone playback screen — Media3 ExoPlayer (SurfaceView).
 ///
@@ -88,6 +103,8 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
   bool _playbackReportedStopped = false;
   bool _codecFallbackAttempted = false;
   bool _codecFallbackInProgress = false;
+  bool _unsupportedVideo = false;
+  bool _unsupportedVideoHandled = false;
   bool _episodeSwitching = false;
   bool _bootstrapped = false;
 
@@ -104,8 +121,15 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
   StreamSubscription<void>? _completedSub;
   StreamSubscription<ExoPlayerBridgeState>? _readySub;
   StreamSubscription<ExoPlayerBridgeState>? _stateSub;
+  StreamSubscription<ExoPerfEvent>? _perfSub;
+  StreamSubscription<ExoVideoUnsupported>? _videoUnsupportedSub;
+  PerfSpan? _seekSpan;
+  PerfSpan? _firstFrameSpan;
+  bool _nextEpWarmRequested = false;
 
-  ExoPlayerBridgeState _exoState = const ExoPlayerBridgeState();
+  final ValueNotifier<ExoPlayerBridgeState> _exoStateNotifier =
+      ValueNotifier<ExoPlayerBridgeState>(const ExoPlayerBridgeState());
+  ExoPlayerBridgeState get _exoState => _exoStateNotifier.value;
   PerfSpan? _bootstrapSpan;
   Duration _resumeTarget = Duration.zero;
   bool _playbackSettled = false;
@@ -210,6 +234,33 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
   EmbyMediaItem? _nextEpisode;
   bool _showNextEp = false;
   int _nextEpCountdown = 5;
+  int _nextEpCountdownTotal = 5;
+  bool _nextEpIsEarlyOutro = false;
+  bool _nextEpCardDismissed = false;
+
+  // Intro / outro skip state.
+  SeriesSkipConfig _seriesSkipConfig = const SeriesSkipConfig();
+  SkipIntroWindow? _introWindow;
+  ({Duration triggerAt, bool isEarlyOutro})? _outroTrigger;
+  Duration? _lastSkipResolvedDuration;
+  bool _introPillVisible = false;
+  bool _introPillDismissed = false;
+  bool _introAutoSkipped = false;
+  bool _skipToastVisible = false;
+  Duration? _skipToastUndoTarget;
+  Timer? _skipToastTimer;
+  bool _resumingMidEpisode = false;
+
+  late final DanmakuSessionController _danmaku;
+
+  late double _subtitleFontSize;
+  late SubtitleStyleConfig _subtitleStyleConfig;
+
+  bool _pipSupported = false;
+  bool _inPipMode = false;
+  bool _enteringPip = false;
+  bool _lastAutoEnterPip = false;
+  StreamSubscription<bool>? _pipSub;
 
   final ValueNotifier<bool> _episodeListOpenNotifier = ValueNotifier<bool>(false);
   List<EmbyMediaItem>? _episodes;
@@ -229,16 +280,27 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
     _subtitleOffsetMs = ref.read(settingsServiceProvider).subtitleOffsetMs;
     _audioDelayMs =
         ref.read(settingsServiceProvider).audioDelayMsFor(widget.itemId);
-    _videoFitMode = ref.read(settingsServiceProvider).videoFitMode;
+    final initSettings = ref.read(settingsServiceProvider);
+    _videoFitMode = initSettings.videoFitMode;
+    _subtitleFontSize = initSettings.subtitleFontSize;
+    _subtitleStyleConfig = initSettings.subtitleStyleConfig;
+    _danmaku = DanmakuSessionController(
+      settings: initSettings,
+      service: ref.read(danmakuServiceProvider),
+    );
+    unawaited(_initAndroidPip());
     _player = ExoPlayerBridge();
     _stateSub = _player.stateStream.listen((s) {
       if (!mounted) return;
-      setState(() => _exoState = s);
+      _exoStateNotifier.value = s;
+      _syncAutoEnterPip(s);
       syncBufferingFeedback(
         waiting: s.isBuffering && !_loading && _error == null,
       );
       _trySettlePlayback('position');
       _applySelectionsIfPending();
+      _maybeWarmNextEpisode();
+      _evaluateSkipAndNextEpisode(s.position, s.duration);
     });
     _readySub = _player.readyStream.listen((s) {
       _trySettlePlayback('ready');
@@ -249,6 +311,19 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
     });
     _completedSub = _player.completedStream.listen((_) {
       unawaited(_onPlaybackCompleted());
+    });
+    _perfSub = _player.perfStream.listen(_onPerfEvent);
+    _videoUnsupportedSub = _player.videoUnsupportedStream.listen((event) {
+      if (!mounted) return;
+      unawaited(
+        _failUnsupportedVideo(
+          unsupportedVideoMessage(
+            videoRange: _currentItem?.videoRange,
+            videoCodec: _currentItem?.videoCodec,
+            runtimeCodec: event.codec,
+          ),
+        ),
+      );
     });
     unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky));
     if (_preserveAndroidLandscapeOnNextOpen) {
@@ -268,9 +343,15 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
 
   @override
   void dispose() {
+    _pipSub?.cancel();
+    if (_pipSupported) {
+      unawaited(AndroidPip.setAutoEnter(enabled: false));
+    }
+    _danmaku.dispose();
     _chromeIdleTimer?.cancel();
     _settleTimeoutTimer?.cancel();
     _nextEpCountdownTimer?.cancel();
+    _skipToastTimer?.cancel();
     _volumePersistTimer?.cancel();
     _arrowSeekDelayTimer?.cancel();
     disposeBufferingFeedback();
@@ -280,19 +361,30 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
     _completedSub?.cancel();
     _readySub?.cancel();
     _stateSub?.cancel();
+    _perfSub?.cancel();
+    _videoUnsupportedSub?.cancel();
+    _seekSpan?.end(extraContext: const {'status': 'dispose'});
+    _firstFrameSpan?.end(extraContext: const {'status': 'dispose'});
     _bootstrapSpan?.end(extraContext: {'settle_via': 'dispose'});
     _bootstrapSpan = null;
     _episodeListOpenNotifier.dispose();
     _gestureSeekPreview.dispose();
+    _exoStateNotifier.dispose();
+    final container = _riverpodContainer;
     if (!_episodeSwitching && !_leavingPlayer) {
       _cancelProgressReporting();
-      unawaited(_reportStoppedIfNeeded());
+      final stopFuture = _reportStoppedIfNeeded();
+      unawaited(stopFuture);
+      if (container != null) {
+        schedulePlayerHomeDataRefresh(
+          container,
+          seriesId: _currentItem?.seriesId,
+          seasonId: _currentItem?.seasonId,
+          waitFor: stopFuture,
+        );
+      }
     }
     WidgetsBinding.instance.removeObserver(this);
-    final container = _riverpodContainer;
-    if (container != null) {
-      schedulePlayerHomeDataRefresh(container);
-    }
     unawaited(_restoreChromeOnExit());
     unawaited(_player.dispose());
     super.dispose();
@@ -316,12 +408,16 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     super.didChangeAppLifecycleState(state);
     if (state == AppLifecycleState.paused) {
+      // Picture-in-Picture keeps the Activity in PAUSED state while the video
+      // continues playing inside the floating window — never pause for it.
+      if (_inPipMode || _enteringPip || AndroidPip.isInPip) return;
       if (_exoState.isPlaying) {
         unawaited(_pauseForBackground());
       }
       return;
     }
     if (state == AppLifecycleState.resumed) {
+      _enteringPip = false;
       // Nothing to restore — ExoPlayer kept its buffers while backgrounded.
     }
   }
@@ -361,6 +457,18 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
         return;
       }
     }
+    // A user seek may still be applying — a cold-CDN byte-range resolution
+    // briefly leaves the player idle (not playing, not buffering) before the
+    // new position starts. Re-bootstrapping here is exactly the premature
+    // "reconnect" the desktop seek verifier suppresses (see
+    // seek_verification.dart). Defer while the seek is recent; the extension
+    // budget bounds the wait so a genuinely stuck seek still recovers.
+    if (_settleTimeoutExtensions < 3 &&
+        DateTime.now().difference(_lastSeekAt).inSeconds < 8) {
+      _settleTimeoutExtensions++;
+      _settleTimeoutTimer = Timer(const Duration(seconds: 4), _onSettleTimeout);
+      return;
+    }
     if (!_settleRebootstrapped && !_exoState.isPlaying &&
         !_exoState.isBuffering) {
       _settleRebootstrapped = true;
@@ -377,6 +485,38 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
       return;
     }
     _onPlaybackSettled('timeout');
+  }
+
+  /// Native renderer timestamps: `first_frame` is the moment the picture is
+  /// actually on screen (the position echo can lag a whole interval), and
+  /// `seek_landed` closes the seek latency span.
+  void _onPerfEvent(ExoPerfEvent event) {
+    if (event.isFirstFrame) {
+      _bootstrapSpan?.stage('first_frame');
+      _firstFrameSpan?.end(extraContext: {
+        'nativeMs': event.elapsedMs,
+        'posMs': event.position.inMilliseconds,
+      });
+      _firstFrameSpan = null;
+      if (!_playbackSettled) _onPlaybackSettled('first_frame');
+      return;
+    }
+    if (event.isSeekLanded) {
+      final span = _seekSpan;
+      _seekSpan = null;
+      span?.end(extraContext: {
+        'nativeMs': event.elapsedMs,
+        'landedMs': event.position.inMilliseconds,
+        'targetMs': event.requestedPosition?.inMilliseconds,
+      });
+    }
+  }
+
+  /// Starts a seek-latency span; a newer seek supersedes an unresolved one.
+  void _noteSeek() {
+    _lastSeekAt = DateTime.now();
+    _seekSpan?.end(extraContext: const {'status': 'superseded'});
+    _seekSpan = PerfTracer.start('exo_seek', context: {'itemId': widget.itemId});
   }
 
   void _trySettlePlayback(String reason) {
@@ -416,7 +556,10 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
 
   /// Registers a netdisk/strm upstream with [NetdiskTransport] and returns the
   /// localhost URL, or null when the stream should open directly.
-  Future<String?> _transportUrlFor(EmbyPlaybackInfo pb) async {
+  Future<String?> _transportUrlFor(
+    EmbyPlaybackInfo pb, {
+    Future<String>? warmCdn,
+  }) async {
     final emby = _emby;
     final strm = pb.strmViaEmbyStream;
     final external = isExternalCdnPlaybackUrl(pb.streamUrl);
@@ -426,7 +569,15 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
       Map<String, String> headers;
       Future<ResolvedStreamTarget> Function()? refresh;
       if (strm) {
-        final resolved = await emby.resolveExternalCdnUrl(pb.streamUrl);
+        // A prewarm usually resolved the 307 chain while the user was still on
+        // the detail page; only pay for it here when it never ran or failed.
+        String? warmed;
+        if (warmCdn != null) {
+          final candidate =
+              await warmCdn.timeout(const Duration(seconds: 4), onTimeout: () => '');
+          if (isExternalCdnPlaybackUrl(candidate)) warmed = candidate;
+        }
+        final resolved = warmed ?? await emby.resolveExternalCdnUrl(pb.streamUrl);
         if (isExternalCdnPlaybackUrl(resolved)) {
           upstream = resolved;
           headers = externalCdnPlaybackHttpHeadersForUrl(resolved);
@@ -437,6 +588,7 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
       } else {
         headers = externalCdnPlaybackHttpHeadersForUrl(pb.streamUrl);
       }
+      if (!mounted) return null;
       _unregisterActiveProxy();
       final local = await NetdiskTransport.instance.register(
         upstreamUrl: upstream,
@@ -447,6 +599,10 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
         redirectUrl: strm ? pb.streamUrl : null,
         refresh: refresh,
       );
+      if (!mounted) {
+        NetdiskTransport.instance.unregister(local);
+        return null;
+      }
       _activeProxyUrl = local;
       AppLog.instance.i(
         'ExoPlayer',
@@ -475,16 +631,38 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
       final settings = ref.read(settingsServiceProvider);
       final startTimeTicks = widget.hintPositionTicks ?? 0;
 
-      final results = await Future.wait<Object>([
-        emby.getPlaybackInfo(widget.itemId, startTimeTicks: startTimeTicks),
-        emby.getItemForPlayer(widget.itemId),
-      ]);
+      final seed = await PlaybackPrewarm.resolve(
+        emby: emby,
+        itemId: widget.itemId,
+        startTimeTicks: startTimeTicks,
+        reason: 'exo',
+      );
+      span.stage('playback_info');
       if (!mounted) return;
 
-      final pb = results[0] as EmbyPlaybackInfo;
-      final item = results[1] as EmbyMediaItem;
+      final pb = seed.info;
+      final item = seed.item;
       _currentItem = item;
+      _danmaku.attachItem(item);
       _info = pb;
+
+      // Dolby Vision Profile 5 has no backward-compatible base layer, so a
+      // device without a `video/dolby-vision` decoder can only play its audio.
+      // Probe before opening the relay/stream: otherwise the user gets seconds
+      // of sound plus an endless black frame and no explanation.
+      if (item.isDolbyVision) {
+        final caps = await _player.getDecoderCapabilities();
+        if (!mounted) return;
+        if (caps != null && caps.probed && !caps.dolbyVision) {
+          await _failUnsupportedVideo(
+            unsupportedVideoMessage(
+              videoRange: item.videoRange,
+              videoCodec: item.videoCodec,
+            ),
+          );
+          return;
+        }
+      }
 
       final effectiveRunTimeTicks = pb.runTimeTicks ?? item.runTimeTicks;
       final resumeAt = resumePlaybackPosition(
@@ -497,7 +675,8 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
       var openUrl = pb.streamUrl;
       if (!mounted) return;
 
-      final proxyUrl = await _transportUrlFor(pb);
+      final proxyUrl = await _transportUrlFor(pb, warmCdn: seed.cdnUrlFuture);
+      span.stage('stream_url');
       if (!mounted) return;
       if (proxyUrl != null) openUrl = proxyUrl;
 
@@ -524,10 +703,19 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
       );
 
       final resumeTarget = resumeAt ?? Duration.zero;
+      _resumingMidEpisode = resumeTarget > const Duration(seconds: 5);
       _resetPlaybackSettle(resumeTarget);
       _awaitingSourceReady = true;
       _selectionApplyAttempts = 0;
 
+      _firstFrameSpan = PerfTracer.start(
+        'exo_first_frame',
+        context: {
+          'itemId': widget.itemId,
+          'warm': seed.fromWarm,
+          'strm': pb.strmViaEmbyStream,
+        },
+      );
       await _player.setSource(
         url: openUrl,
         headers: headers,
@@ -535,12 +723,16 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
         isHdrContent: isHdr,
         videoRange: videoRange,
       );
-      // Native (muxed) subtitles must honour 字幕字号 too, not just the overlay.
-      await _player.setSubtitleFontScale(settings.subtitleFontSize / 42);
+      if (!mounted || _leavingPlayer) return;
+      // Native (muxed) subtitles must honour 字幕字号 & 外观精调 too, not just the overlay.
+      await _player.setSubtitleStyle(
+        _subtitleStyleConfig,
+        fontScale: _subtitleFontSize / 42.0,
+      );
       _activeSourceUrl = openUrl;
       _lastSourceHeaders = headers;
 
-      if (!mounted) return;
+      if (!mounted || _leavingPlayer) return;
 
       _installPlaybackSettleWatcher(span);
 
@@ -559,6 +751,7 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
       // keeps it across player rebuilds, so a previous video's offset must not
       // leak into this one.
       await _player.setAudioDelayMs(_audioDelayMs);
+      if (!mounted || _leavingPlayer) return;
       _appliedVideoFitMode = null;
       _applyVideoFitMode();
 
@@ -571,6 +764,12 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
         playSessionId: pb.playSessionId,
         positionTicks: reportTicks,
       ));
+      recordLocalSeriesWatchAnchor(
+        _riverpodContainer,
+        item: _currentItem,
+        positionTicks: reportTicks,
+        runTimeTicks: _effectiveRunTimeTicks,
+      );
 
       _progressTimer ??= Timer.periodic(
         const Duration(seconds: 10),
@@ -720,7 +919,11 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
     }
 
     if (persist) {
-      final prefs = ref.read(playbackPreferencesServiceProvider);
+      final container = _riverpodContainer;
+      final prefs = container != null
+          ? container.read(playbackPreferencesServiceProvider)
+          : (mounted ? ref.read(playbackPreferencesServiceProvider) : null);
+      if (prefs == null) return;
       final value = switch (target) {
         ExoSubtitleOff() => 'no',
         ExoSubtitleExternal(:final option) =>
@@ -907,8 +1110,26 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
 
   // ── Errors / recovery ──
 
-  Future<void> _handlePlaybackError(String raw) async {
-    if (!mounted || _codecFallbackInProgress || _networkRecoveryInProgress) {
+  /// Stops media3 and surfaces a real explanation when the source has no
+  /// decodable video track (silent black frame otherwise).
+  Future<void> _failUnsupportedVideo(String message) async {
+    if (_unsupportedVideoHandled) return;
+    _unsupportedVideoHandled = true;
+    _unsupportedVideo = true;
+    AppLog.instance.w('ExoPlayer', 'unsupported video: $message');
+    _unregisterActiveProxy();
+    try {
+      await _player.stop();
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() {
+      _error = message;
+      _loading = false;
+      _reconnecting = false;
+    });
+  }
+
+  Future<void> _handlePlaybackError(String raw) async {    if (!mounted || _codecFallbackInProgress || _networkRecoveryInProgress) {
       return;
     }
     if (isRecoverablePlayerCodecError(raw) && !_codecFallbackAttempted) {
@@ -961,14 +1182,27 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
     // Reopen the current source at the live position: same MediaItem, so the
     // CDN URL / transport route stays valid; only the connection is retried.
     try {
+      final reopenSpan = PerfTracer.start('exo_network_reopen');
       await _openSource(
         url,
         _lastSourceHeaders,
         _exoState.position,
         reinstallSettleWatcher: true,
       );
+      if (mounted) {
+        _installPlaybackSettleWatcher(reopenSpan);
+      } else {
+        reopenSpan.end(extraContext: const {'settle_via': 'unmounted'});
+      }
     } catch (e) {
       AppLog.instance.w('ExoPlayer', 'network reopen failed: $e');
+      if (mounted) {
+        setState(() {
+          _error = playerCodecErrorFinalMessage(raw);
+          _loading = false;
+          _reconnecting = false;
+        });
+      }
     } finally {
       _networkRecoveryInProgress = false;
     }
@@ -1061,6 +1295,8 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
       _error = null;
       _loading = true;
       _codecFallbackAttempted = false;
+      _unsupportedVideo = false;
+      _unsupportedVideoHandled = false;
       _networkReopenAttempts = 0;
       if (userInitiated) _rebootstrapAttempts = 0;
     });
@@ -1100,6 +1336,12 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
     );
     _lastReportedPositionTicks = ticks;
     _maybeRecordPlayHistory(ticks, i.runTimeTicks);
+    recordLocalSeriesWatchAnchor(
+      _riverpodContainer,
+      item: _currentItem,
+      positionTicks: ticks,
+      runTimeTicks: i.runTimeTicks ?? _effectiveRunTimeTicks,
+    );
   }
 
   int? get _effectiveRunTimeTicks =>
@@ -1128,7 +1370,10 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
     return _lastReportedPositionTicks;
   }
 
-  Future<void> _reportStoppedIfNeeded({int? positionTicks}) async {
+  Future<void> _reportStoppedIfNeeded({
+    int? positionTicks,
+    bool forceCompleted = false,
+  }) async {
     if (_playbackReportedStopped) return;
     _cancelProgressReporting();
 
@@ -1145,6 +1390,13 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
     if (i == null || emby == null) return;
     final ticks = positionTicks ?? _playbackExitPositionTicks() ?? 0;
     _playbackReportedStopped = true;
+    recordLocalSeriesWatchAnchor(
+      _riverpodContainer,
+      item: _currentItem,
+      positionTicks: ticks,
+      runTimeTicks: i.runTimeTicks ?? _effectiveRunTimeTicks,
+      forceCompleted: forceCompleted,
+    );
     await emby.reportPlaybackStopped(
       itemId: widget.itemId,
       mediaSourceId: i.mediaSourceId,
@@ -1172,10 +1424,43 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
       final adj = adjacentEpisodesInSeason(episodes, widget.itemId);
       setState(() {
         _episodes = episodes;
+        _nextEpisode = adj.next;
         _hasPrevEpisode = adj.previous != null;
         _hasNextEpisode = adj.next != null;
       });
+      _recomputeSkipWindows(_exoState.duration);
     } catch (_) {}
+  }
+
+  /// Warms the next episode's playback once the current one is nearly over.
+  ///
+  /// The warm entry expires after ~3 minutes, so it must be requested close to
+  /// the switch — doing it when the episode list loads would waste the server
+  /// probe on a 40-minute episode and still be stale by the time it matters.
+  void _maybeWarmNextEpisode() {
+    if (_nextEpWarmRequested) return;
+    final next = _nextEpisodeFromList();
+    if (next == null) return;
+    final pos = _exoState.position;
+    final dur = _exoState.duration;
+    if (dur <= Duration.zero) return;
+    if (dur - pos > const Duration(minutes: 3)) return;
+    final emby = _emby;
+    if (emby == null) return;
+    _nextEpWarmRequested = true;
+    PlaybackPrewarm.warm(
+      emby: emby,
+      itemId: next.id,
+      startTimeTicks: playerStartTimeTicks(next),
+      reason: 'next-episode',
+      prefetchHead: true,
+    );
+  }
+
+  EmbyMediaItem? _nextEpisodeFromList() {
+    final episodes = _episodes;
+    if (episodes == null || episodes.isEmpty) return null;
+    return adjacentEpisodesInSeason(episodes, widget.itemId).next;
   }
 
   Future<void> _onPlaybackCompleted() async {
@@ -1185,13 +1470,28 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
     final dur = _exoState.duration;
     if (!isPlaybackNearEnd(pos, dur)) return;
 
+    final completedTicks = (pos.inMicroseconds * 10).clamp(0, 1 << 62).toInt();
     if (!_playbackReportedStopped) {
-      final ticks = (pos.inMicroseconds * 10).clamp(0, 1 << 62).toInt();
-      await _reportStoppedIfNeeded(positionTicks: ticks);
+      await _reportStoppedIfNeeded(
+        positionTicks: completedTicks,
+        forceCompleted: true,
+      );
+    } else {
+      recordLocalSeriesWatchAnchor(
+        _riverpodContainer,
+        item: _currentItem,
+        positionTicks: completedTicks,
+        runTimeTicks: _effectiveRunTimeTicks,
+        forceCompleted: true,
+      );
     }
+    if (!mounted) return;
 
     final settings = ref.read(settingsServiceProvider);
-    if (!settings.autoPlayNext) return;
+    if (_nextEpCardDismissed) return;
+    if (!settings.autoPlayNext && !(_outroTrigger?.isEarlyOutro ?? false)) {
+      return;
+    }
     final item = _currentItem;
     if (item?.seasonId == null) return;
 
@@ -1207,9 +1507,16 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
     }
     final next = adjacentEpisodesInSeason(episodes, widget.itemId).next;
     if (next == null || !mounted) return;
+    if (_showNextEp && !_nextEpIsEarlyOutro) {
+      _nextEpisode = next;
+      _playNextEpisodeNow(fromCompletion: true);
+      return;
+    }
     setState(() {
       _nextEpisode = next;
       _showNextEp = true;
+      _nextEpIsEarlyOutro = false;
+      _nextEpCountdownTotal = 5;
       _nextEpCountdown = 5;
     });
     _startNextEpCountdown();
@@ -1220,21 +1527,41 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
     _nextEpCountdownTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted) return;
       if (_nextEpCountdown <= 1) {
-        _cancelNextEp();
-        _navigateToNextEpisode();
+        _playNextEpisodeNow(fromCompletion: !_nextEpIsEarlyOutro);
         return;
       }
       setState(() => _nextEpCountdown--);
     });
   }
 
-  void _cancelNextEp() {
+  void _cancelNextEp({bool userDismissed = true}) {
     _nextEpCountdownTimer?.cancel();
     if (!mounted) return;
-    setState(() => _showNextEp = false);
+    setState(() {
+      _showNextEp = false;
+      if (userDismissed) _nextEpCardDismissed = true;
+    });
+  }
+
+  void _playNextEpisodeNow({bool fromCompletion = false}) {
+    _nextEpCountdownTimer?.cancel();
+    if (_episodeSwitching || _nextEpisode == null) return;
+    final dur = _exoState.duration;
+    final ticksSource =
+        (!fromCompletion && dur > Duration.zero) ? dur : _exoState.position;
+    final ticks =
+        (ticksSource.inMicroseconds * 10).clamp(0, 1 << 62).toInt();
+    if (!_playbackReportedStopped) {
+      unawaited(_reportStoppedIfNeeded(positionTicks: ticks));
+    }
+    if (mounted) {
+      setState(() => _showNextEp = false);
+    }
+    _navigateToNextEpisode();
   }
 
   void _navigateToNextEpisode() {
+    if (_episodeSwitching) return;
     final next = _nextEpisode;
     if (next == null) return;
     _markAndroidLandscapePreserveForEpisodeSwitch();
@@ -1243,16 +1570,319 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
     if (mounted) context.replace(route);
   }
 
+  void _recomputeSkipWindows(Duration dur) {
+    final item = _currentItem;
+    if (item == null || dur < const Duration(seconds: 60)) return;
+    _lastSkipResolvedDuration = dur;
+    final settings = ref.read(settingsServiceProvider);
+    final seriesId = item.seriesId?.trim() ?? '';
+    if (seriesId.isNotEmpty) {
+      _seriesSkipConfig = settings.seriesSkipFor(seriesId);
+    }
+    _introWindow = resolveIntroWindow(
+      chapters: item.chapters,
+      seriesConfig: _seriesSkipConfig,
+      duration: dur,
+    );
+    _outroTrigger = resolveOutroTrigger(
+      chapters: item.chapters,
+      seriesConfig: _seriesSkipConfig,
+      duration: dur,
+      hasNextEpisode: _nextEpisode != null,
+      autoPlayNext: settings.autoPlayNext,
+    );
+  }
+
+  void _evaluateSkipAndNextEpisode(Duration pos, Duration dur) {
+    if (!_bootstrapped || _loading || _episodeSwitching) return;
+    if (dur < const Duration(seconds: 60)) return;
+    if (DateTime.now().difference(_lastSeekAt).inSeconds < 2) return;
+
+    if (_lastSkipResolvedDuration == null ||
+        (_lastSkipResolvedDuration! - dur).abs() > const Duration(seconds: 1)) {
+      _recomputeSkipWindows(dur);
+    }
+
+    final settings = ref.read(settingsServiceProvider);
+    final effectiveAutoSkip = resolveEffectiveAutoSkipIntro(
+      seriesConfig: _seriesSkipConfig,
+      globalDefault: settings.autoSkipIntroDefault,
+    );
+
+    if (shouldAutoSkipIntro(
+      position: pos,
+      window: _introWindow,
+      autoSkipEnabled: effectiveAutoSkip,
+      alreadyAutoSkipped: _introAutoSkipped,
+      isResumingMidEpisode: _resumingMidEpisode,
+    )) {
+      final target = _introWindow!.end;
+      _introAutoSkipped = true;
+      _skipToastUndoTarget = _introWindow!.start;
+      _noteSeek();
+      unawaited(_player.seekTo(target));
+      _showSkipIntroToast();
+      if (_introPillVisible) {
+        setState(() => _introPillVisible = false);
+      }
+      return;
+    }
+
+    final nextShowPill = shouldShowSkipIntroPill(
+      position: pos,
+      window: _introWindow,
+      dismissed: _introPillDismissed,
+      alreadySkipped: _introAutoSkipped,
+    );
+
+    var nextShowEp = _showNextEp;
+    var nextCountdown = _nextEpCountdown;
+    var nextCountdownTotal = _nextEpCountdownTotal;
+    var nextIsEarly = _nextEpIsEarlyOutro;
+    var startTimer = false;
+    var stopTimer = false;
+
+    final trigger = _outroTrigger;
+    if (trigger != null && _nextEpisode != null) {
+      if (pos < trigger.triggerAt - const Duration(seconds: 5)) {
+        if (_showNextEp) {
+          nextShowEp = false;
+          stopTimer = true;
+        }
+        _nextEpCardDismissed = false;
+      } else if (pos >= trigger.triggerAt &&
+          !_nextEpCardDismissed &&
+          !_showNextEp) {
+        nextShowEp = true;
+        nextIsEarly = trigger.isEarlyOutro;
+        if (trigger.isEarlyOutro) {
+          final rem = (dur - pos).inSeconds;
+          final init = rem.clamp(1, earlyOutroAutoNextCountdownSeconds);
+          nextCountdownTotal = init;
+          nextCountdown = init;
+          startTimer = true;
+        } else {
+          final rem = (dur - pos)
+              .inSeconds
+              .clamp(1, defaultNextEpisodeCardLead.inSeconds);
+          nextCountdownTotal = defaultNextEpisodeCardLead.inSeconds;
+          nextCountdown = rem;
+        }
+      } else if (_showNextEp && !_nextEpIsEarlyOutro) {
+        nextCountdown = (dur - pos)
+            .inSeconds
+            .clamp(1, defaultNextEpisodeCardLead.inSeconds);
+      }
+    }
+
+    if (stopTimer) _nextEpCountdownTimer?.cancel();
+
+    final changed = nextShowPill != _introPillVisible ||
+        nextShowEp != _showNextEp ||
+        nextCountdown != _nextEpCountdown ||
+        nextCountdownTotal != _nextEpCountdownTotal ||
+        nextIsEarly != _nextEpIsEarlyOutro;
+    if (changed) {
+      setState(() {
+        _introPillVisible = nextShowPill;
+        _showNextEp = nextShowEp;
+        _nextEpCountdown = nextCountdown;
+        _nextEpCountdownTotal = nextCountdownTotal;
+        _nextEpIsEarlyOutro = nextIsEarly;
+      });
+    }
+    if (startTimer) _startNextEpCountdown();
+  }
+
+  void _skipIntroNow() {
+    final win = _introWindow;
+    if (win == null) return;
+    setState(() {
+      _introPillVisible = false;
+      _introAutoSkipped = true;
+    });
+    _noteSeek();
+    unawaited(_player.seekTo(win.end));
+  }
+
+  void _dismissIntroPill() {
+    setState(() {
+      _introPillVisible = false;
+      _introPillDismissed = true;
+    });
+  }
+
+  void _showSkipIntroToast() {
+    _skipToastTimer?.cancel();
+    if (mounted) {
+      setState(() => _skipToastVisible = true);
+    }
+    _skipToastTimer = Timer(const Duration(milliseconds: 2500), () {
+      if (mounted) setState(() => _skipToastVisible = false);
+    });
+  }
+
+  void _undoSkipIntro() {
+    _skipToastTimer?.cancel();
+    final undoTo = _skipToastUndoTarget ?? Duration.zero;
+    if (mounted) {
+      setState(() {
+        _skipToastVisible = false;
+        _introPillDismissed = true;
+      });
+    }
+    _noteSeek();
+    unawaited(_player.seekTo(undoTo));
+  }
+
+  Future<void> _openSkipSettingsSheet() async {
+    final item = _currentItem;
+    if (item == null) return;
+    _chromeIdleTimer?.cancel();
+    final dur = _exoState.duration;
+    final pos = _exoState.position;
+    final markerIntro = resolveMarkerIntroWindow(
+      chapters: item.chapters,
+      duration: dur,
+    );
+    final markerCredits = resolveMarkerCreditsStart(
+      chapters: item.chapters,
+      duration: dur,
+    );
+    final updated = await showSeriesSkipSheet(
+      context,
+      seriesName: item.seriesName ?? item.name,
+      initial: _seriesSkipConfig,
+      currentPosition: pos,
+      duration: dur,
+      detectedMarkerIntro: markerIntro,
+      detectedMarkerCredits: markerCredits,
+    );
+    if (!mounted) return;
+    _scheduleChromeHide();
+    if (updated == null) return;
+    final seriesId = item.seriesId?.trim() ?? '';
+    if (seriesId.isNotEmpty) {
+      await ref.read(settingsServiceProvider).setSeriesSkipFor(seriesId, updated);
+    }
+    if (!mounted) return;
+    setState(() {
+      _seriesSkipConfig = updated;
+      _introPillDismissed = false;
+      _introAutoSkipped = false;
+      _nextEpCardDismissed = false;
+      _lastSkipResolvedDuration = null;
+    });
+    _recomputeSkipWindows(_exoState.duration);
+    _evaluateSkipAndNextEpisode(_exoState.position, _exoState.duration);
+  }
+
+  Future<void> _openDanmakuSettingsSheet() async {
+    _chromeIdleTimer?.cancel();
+    await _danmaku.openSettingsSheet(context);
+    if (!mounted) return;
+    _scheduleChromeHide();
+  }
+
+  Future<void> _openSubtitleStyleSheet() async {
+    _chromeIdleTimer?.cancel();
+    final settings = ref.read(settingsServiceProvider);
+    await showSubtitleStyleSheet(
+      context,
+      initialFontSize: _subtitleFontSize,
+      initialStyle: _subtitleStyleConfig,
+      defaultFontSize: 42.0,
+      onChanged: (fontSize, style) {
+        setState(() {
+          _subtitleFontSize = fontSize;
+          _subtitleStyleConfig = style;
+        });
+        unawaited(settings.setSubtitleFontSize(fontSize));
+        unawaited(settings.setSubtitleStyleConfig(style));
+        unawaited(
+          _player.setSubtitleStyle(style, fontScale: fontSize / 42.0),
+        );
+      },
+    );
+    if (!mounted) return;
+    _scheduleChromeHide();
+  }
+
+  Future<void> _initAndroidPip() async {
+    final supported = await AndroidPip.isSupported();
+    if (!mounted || !supported) return;
+    setState(() => _pipSupported = true);
+    _pipSub = AndroidPip.onPipModeChanged.listen((inPip) {
+      if (!mounted) return;
+      setState(() {
+        _inPipMode = inPip;
+        _enteringPip = false;
+        if (inPip) {
+          _showChrome = false;
+          _episodeListOpenNotifier.value = false;
+        }
+      });
+    });
+  }
+
+  void _syncAutoEnterPip(ExoPlayerBridgeState s) {
+    if (!_pipSupported) return;
+    final shouldAuto = s.isPlaying && !_loading && !_leavingPlayer;
+    if (shouldAuto == _lastAutoEnterPip) return;
+    _lastAutoEnterPip = shouldAuto;
+    unawaited(
+      AndroidPip.setAutoEnter(
+        enabled: shouldAuto,
+        videoWidth: s.videoWidth > 0 ? s.videoWidth : _currentItem?.videoWidth,
+        videoHeight:
+            s.videoHeight > 0 ? s.videoHeight : _currentItem?.videoHeight,
+      ),
+    );
+  }
+
+  Future<void> _enterPipMode() async {
+    if (!_pipSupported) return;
+    _chromeIdleTimer?.cancel();
+    setState(() {
+      _enteringPip = true;
+      _showChrome = false;
+      _episodeListOpenNotifier.value = false;
+    });
+    final s = _exoState;
+    final ok = await AndroidPip.enterPip(
+      videoWidth: s.videoWidth > 0 ? s.videoWidth : _currentItem?.videoWidth,
+      videoHeight:
+          s.videoHeight > 0 ? s.videoHeight : _currentItem?.videoHeight,
+    );
+    if (!ok && mounted) {
+      setState(() => _enteringPip = false);
+    }
+  }
+
   // ── Navigation / chrome ──
 
   void _leavePlayer() {
     if (_leavingPlayer) return;
     _leavingPlayer = true;
+    if (_pipSupported) {
+      _lastAutoEnterPip = false;
+      unawaited(AndroidPip.setAutoEnter(enabled: false));
+    }
     final exitTicks = _playbackExitPositionTicks();
-    unawaited(() async {
+    final stopFuture = () async {
       await _reportStoppedIfNeeded(positionTicks: exitTicks);
       await _player.stop();
-    }());
+    }();
+    unawaited(stopFuture);
+    final container = _riverpodContainer;
+    if (container != null) {
+      schedulePlayerHomeDataRefresh(
+        container,
+        seriesId: _currentItem?.seriesId,
+        seasonId: _currentItem?.seasonId,
+        waitFor: stopFuture,
+      );
+    }
     if (mounted && context.canPop()) context.pop();
   }
 
@@ -1388,7 +2018,7 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
     setState(() => _arrowSeekActive = false);
     _arrowIsLongPress = false;
     _arrowHoldStart = null;
-    _lastSeekAt = DateTime.now();
+    _noteSeek();
     unawaited(_player.seekTo(target));
   }
 
@@ -1427,14 +2057,18 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
           ),
         ),
         body: ErrorView(
+          title: _unsupportedVideo ? '无法显示画面' : null,
           message: _error!,
-          onRetry: () => unawaited(_retryPlayback(userInitiated: true)),
+          // Retrying cannot install a decoder that the device lacks.
+          onRetry: _unsupportedVideo
+              ? null
+              : () => unawaited(_retryPlayback(userInitiated: true)),
         ),
       );
     }
 
     return TvRemoteActions(
-      onBack: _leavePlayer,
+      onBack: () => unawaited(_onAndroidPopInvoked()),
       onPlayPause: _togglePlayPause,
       onFastForward: () {
         _onArrowDown(1, 30);
@@ -1515,9 +2149,11 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
             }
             return KeyEventResult.ignored;
           },
-          child: Scaffold(
-            backgroundColor: Colors.black,
-            body: ValueListenableBuilder<bool>(
+          child: Theme(
+            data: playerCinemaTheme(context),
+            child: Scaffold(
+              backgroundColor: Colors.black,
+              body: ValueListenableBuilder<bool>(
               valueListenable: _episodeListOpenNotifier,
               builder: (context, episodeListOpen, _) {
                 return MouseRegion(
@@ -1537,31 +2173,57 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
                               fit: StackFit.expand,
                               children: [
                                 const TvExoVideoView(),
+                                Positioned.fill(
+                                  child: ListenableBuilder(
+                                    listenable: Listenable.merge([
+                                      _danmaku,
+                                      _exoStateNotifier,
+                                    ]),
+                                    builder: (context, _) {
+                                      if (!_danmaku.config.enabled ||
+                                          _danmaku.comments.isEmpty) {
+                                        return const SizedBox.shrink();
+                                      }
+                                      final exoState = _exoStateNotifier.value;
+                                      return DanmakuOverlay(
+                                        comments: _danmaku.comments,
+                                        config: _danmaku.config,
+                                        position: exoState.position,
+                                        isPlaying: exoState.isPlaying,
+                                        playbackRate: _speed,
+                                        offsetSeconds: _danmaku.offsetSeconds,
+                                      );
+                                    },
+                                  ),
+                                ),
                                 // External (Emby) subtitle overlay — full cue
                                 // timeline powers both-direction delay and
                                 // letterbox-aware anchoring.
                                 if (_externalCues.isNotEmpty)
                                   Positioned.fill(
                                     child: IgnorePointer(
-                                      child: ExoSubtitleOverlay(
-                                        cues: _externalCues,
-                                        position: _exoState.position,
-                                        delayMs: _subtitleOffsetMs,
-                                        fontSizeSetting: ref
-                                            .watch(settingsServiceProvider)
-                                            .subtitleFontSize,
-                                        fitMode: effectiveVideoFitMode(
-                                          _videoFitMode,
-                                          landscape: _androidLandscape,
+                                      child: ValueListenableBuilder<ExoPlayerBridgeState>(
+                                        valueListenable: _exoStateNotifier,
+                                        builder: (context, exoState, _) =>
+                                            ExoSubtitleOverlay(
+                                          cues: _externalCues,
+                                          position: exoState.position,
+                                          delayMs: _subtitleOffsetMs,
+                                          fontSizeSetting: _subtitleFontSize,
+                                          styleConfig: _subtitleStyleConfig,
+                                          fitMode: effectiveVideoFitMode(
+                                            _videoFitMode,
+                                            landscape: _androidLandscape,
+                                          ),
+                                          viewportWidth: width,
+                                          viewportHeight: height,
+                                          videoWidth: exoState.videoWidth > 0
+                                              ? exoState.videoWidth
+                                              : _currentItem?.videoWidth,
+                                          videoHeight: exoState.videoHeight > 0
+                                              ? exoState.videoHeight
+                                              : _currentItem?.videoHeight,
                                         ),
-                                        viewportWidth: width,
-                                        viewportHeight: height,
-                                        videoWidth: _exoState.videoWidth > 0
-                                            ? _exoState.videoWidth
-                                            : _currentItem?.videoWidth,
-                                        videoHeight: _exoState.videoHeight > 0
-                                            ? _exoState.videoHeight
-                                            : _currentItem?.videoHeight,
                                       ),
                                     ),
                                   ),
@@ -1571,22 +2233,31 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
                         ),
                       ),
                       // Touch gestures above the PlatformView.
-                      Positioned.fill(
-                        child: PlayerGestureLayer(
-                          player: _player,
-                          onTap: _onVideoTap,
-                          onPlayPause: _togglePlayPause,
-                          // Buffering/loading is not a user pause: showing the
-                          // cheat-sheet there would cover the buffering pill.
-                          isPlaying: _exoState.isPlaying ||
-                              _exoState.isBuffering ||
-                              _loading,
-                          onSeekRelative: _seekRelative,
-                          onSeekPreview: (delta) =>
-                              _gestureSeekPreview.value = delta,
-                          onVolumeDelta: _changeVolume,
-                          onHoldSpeedChanged: _onHoldSpeedChanged,
-                          onUserInteraction: _onUserInteraction,
+                      if (!_inPipMode)
+                        Positioned.fill(
+                          child: ValueListenableBuilder<ExoPlayerBridgeState>(
+                          valueListenable: _exoStateNotifier,
+                          builder: (context, exoState, child) =>
+                              PlayerGestureLayer(
+                            player: _player,
+                            onTap: _onVideoTap,
+                            onPlayPause: _togglePlayPause,
+                            // Buffering/loading is not a user pause: showing the
+                            // cheat-sheet there would cover the buffering pill.
+                            isPlaying: exoState.isPlaying ||
+                                exoState.isBuffering ||
+                                _loading,
+                            onSeekRelative: _seekRelative,
+                            onSeekPreview: (delta) =>
+                                _gestureSeekPreview.value = delta,
+                            onVolumeDelta: _changeVolume,
+                            onHoldSpeedChanged: _onHoldSpeedChanged,
+                            onUserInteraction: _onUserInteraction,
+                            seekChapterPreviewBuilder: _seekChapterPreviewFor,
+                            imageHeaders: _emby?.imageAuthHeaders ??
+                                const <String, String>{},
+                            child: child!,
+                          ),
                           child: const SizedBox.expand(),
                         ),
                       ),
@@ -1596,6 +2267,8 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
                             color: Colors.black87,
                             child: LoadingIndicator(
                               message: _reconnecting ? '正在重连…' : '正在准备播放…',
+                              foregroundColor: context.playerColors.foreground,
+                              indicatorColor: context.playerColors.accent,
                             ),
                           ),
                         ),
@@ -1611,39 +2284,99 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
                           _error == null)
                         Positioned.fill(
                           child: IgnorePointer(
-                            child: BufferingIndicator(
-                              stage: bufferingStage,
-                              bufferedPosition: _exoState.bufferedPosition,
-                              duration: _exoState.duration,
+                            child: ValueListenableBuilder<ExoPlayerBridgeState>(
+                              valueListenable: _exoStateNotifier,
+                              builder: (context, exoState, _) =>
+                                  BufferingIndicator(
+                                stage: bufferingStage,
+                                bufferedPosition: exoState.bufferedPosition,
+                                duration: exoState.duration,
+                              ),
                             ),
                           ),
                         ),
-                      if (_arrowSeekActive &&
+                      if (_arrowSeekActive && !_loading)
+                        ValueListenableBuilder<ExoPlayerBridgeState>(
+                          valueListenable: _exoStateNotifier,
+                          builder: (context, exoState, _) =>
+                              exoState.duration > Duration.zero
+                                  ? _buildSeekOsd()
+                                  : const SizedBox.shrink(),
+                        ),
+                      if (_introPillVisible &&
+                          _introWindow != null &&
                           !_loading &&
-                          _exoState.duration > Duration.zero)
-                        _buildSeekOsd(),
-                      if (_showNextEp && _nextEpisode != null && !_loading)
+                          !_inPipMode &&
+                          !episodeListOpen)
+                        Positioned(
+                          right: 16,
+                          bottom: _showChrome ? 104 : 24,
+                          child: SafeArea(
+                            top: false,
+                            left: false,
+                            child: SkipIntroPill(
+                              targetEnd: _introWindow!.end,
+                              onSkip: _skipIntroNow,
+                              onDismiss: _dismissIntroPill,
+                            ),
+                          ),
+                        ),
+                      if (_skipToastVisible &&
+                          _introWindow != null &&
+                          !_loading &&
+                          !_inPipMode &&
+                          !episodeListOpen)
+                        Positioned(
+                          left: 16,
+                          bottom: _showChrome ? 104 : 24,
+                          child: SafeArea(
+                            top: false,
+                            right: false,
+                            child: SkipIntroToast(
+                              targetEnd: _introWindow!.end,
+                              onUndo: _undoSkipIntro,
+                            ),
+                          ),
+                        ),
+                      if (_showNextEp &&
+                          _nextEpisode != null &&
+                          !_loading &&
+                          !_inPipMode &&
+                          !episodeListOpen)
                         _buildNextEpisodeOverlay(),
-                      if (_showChrome && !_loading && !episodeListOpen)
+                      if (_showChrome &&
+                          !_loading &&
+                          !_inPipMode &&
+                          !episodeListOpen)
                         PlayerTopInfo(
                           title: _currentItem?.name ?? '',
                           onBack: _leavePlayer,
                         ),
-                      if (_showChrome && !_loading && !episodeListOpen)
+                      if (_showChrome &&
+                          !_loading &&
+                          !_inPipMode &&
+                          !episodeListOpen)
                         Positioned(
                           left: 0,
                           right: 0,
                           bottom: 0,
-                          child: ExoPlayerControls(
-                            state: ExoPlayerControlsStateSnapshot(
-                              position: _exoState.position,
-                              duration: _exoState.duration,
-                              isPlaying: _exoState.isPlaying,
-                              volume: _exoState.volume,
-                            ),
+                          child: ListenableBuilder(
+                            listenable: Listenable.merge([
+                              _exoStateNotifier,
+                              _danmaku,
+                            ]),
+                            builder: (context, _) {
+                              final exoState = _exoStateNotifier.value;
+                              return ExoPlayerControls(
+                              state: ExoPlayerControlsStateSnapshot(
+                                position: exoState.position,
+                                duration: exoState.duration,
+                                isPlaying: exoState.isPlaying,
+                                volume: exoState.volume,
+                              ),
                             onPlayPause: _togglePlayPause,
                             onSeekTo: (target) async {
-                              _lastSeekAt = DateTime.now();
+                              _noteSeek();
                               await _player.seekTo(target);
                             },
                             onVolumeChanged: _setVolume,
@@ -1687,7 +2420,28 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
                                     _onUserInteraction();
                                   }
                                 : null,
-                            onUserInteraction: _onUserInteraction,
+                            hasSkipConfig: !_seriesSkipConfig.isEmpty,
+                            onOpenSkipSettings: _currentItem?.seriesId != null
+                                ? () => unawaited(_openSkipSettingsSheet())
+                                : null,
+                            danmakuEnabled: _danmaku.config.enabled,
+                            onOpenDanmakuSettings: () =>
+                                unawaited(_openDanmakuSettingsSheet()),
+                            onOpenSubtitleStyle: () =>
+                                unawaited(_openSubtitleStyleSheet()),
+                            onEnterPip: _pipSupported
+                                ? () => unawaited(_enterPipMode())
+                                : null,
+                            chapters: _currentItem?.chapters ?? const [],
+                            introWindow: _introWindow,
+                            outroTrigger: _outroTrigger,
+                            chapterImageUrlBuilder: (ch) =>
+                                _emby?.chapterImageUrl(widget.itemId, ch),
+                            imageHeaders: _emby?.imageAuthHeaders ??
+                                const <String, String>{},
+                                onUserInteraction: _onUserInteraction,
+                              );
+                            },
                           ),
                         ),
                       if (episodeListOpen)
@@ -1704,6 +2458,7 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
               },
             ),
           ),
+          ),
         ),
       ),
     );
@@ -1716,8 +2471,22 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
     var next = cur + Duration(seconds: seconds);
     if (next < Duration.zero) next = Duration.zero;
     if (dur > Duration.zero && next > dur) next = dur;
-    _lastSeekAt = DateTime.now();
+    _noteSeek();
     unawaited(_player.seekTo(next));
+  }
+
+  ({String? title, String? imageUrl}) _seekChapterPreviewFor(Duration target) {
+    final chapters = _currentItem?.chapters;
+    final title = previewLabelForPosition(
+      chapters: chapters,
+      introWindow: _introWindow,
+      outroTrigger: _outroTrigger,
+      position: target,
+    );
+    final ch = chapterAtPosition(chapters: chapters, position: target);
+    final imageUrl =
+        ch != null ? _emby?.chapterImageUrl(widget.itemId, ch) : null;
+    return (title: title, imageUrl: imageUrl);
   }
 
   Widget _buildSeekOsd() {
@@ -1730,28 +2499,51 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
     final fraction = dur.inMilliseconds > 0
         ? (target.inMilliseconds / dur.inMilliseconds).clamp(0.0, 1.0)
         : 0.0;
+    final preview = _seekChapterPreviewFor(target);
+    final headers = _emby?.imageAuthHeaders ?? const <String, String>{};
 
     return Positioned.fill(
       child: IgnorePointer(
         child: Center(
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 150),
-            padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 22),
+            padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 20),
             decoration: BoxDecoration(
               color: const Color(0xE6121212),
               borderRadius: BorderRadius.circular(18),
               border: Border.all(color: const Color(0x18FFFFFF)),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.4),
-                  blurRadius: 24,
-                  offset: const Offset(0, 8),
-                ),
-              ],
             ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
+                if (preview.imageUrl != null &&
+                    preview.imageUrl!.trim().isNotEmpty) ...[
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(10),
+                    child: SizedBox(
+                      width: 208,
+                      height: 117,
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          const ColoredBox(color: Color(0xFF202024)),
+                          CachedNetworkImage(
+                            imageUrl: preview.imageUrl!,
+                            httpHeaders: headers.isEmpty ? null : headers,
+                            fit: BoxFit.cover,
+                            fadeInDuration: const Duration(milliseconds: 80),
+                            errorWidget: (_, __, ___) => const Icon(
+                              Icons.movie_outlined,
+                              color: Color(0x61E8E8E8),
+                              size: 26,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -1781,7 +2573,25 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
                     ),
                   ],
                 ),
-                const SizedBox(height: 12),
+                if (preview.title != null &&
+                    preview.title!.trim().isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 220),
+                    child: Text(
+                      preview.title!.trim(),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: Color(0xFFF5BE58),
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 10),
                 Text(
                   '${_fmtHms(base)} / ${_fmtHms(dur)}',
                   style: const TextStyle(
@@ -1820,100 +2630,26 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
 
   Widget _buildNextEpisodeOverlay() {
     final ep = _nextEpisode!;
+    final emby = _emby;
+    final thumbUrl = emby?.posterUrlForItem(ep, maxHeight: 240);
+    final headers = emby?.imageAuthHeaders ?? const <String, String>{};
+    final compact = !_androidLandscape;
     return Positioned(
-      left: 0,
-      right: 0,
-      bottom: 90,
-      child: Center(
-        child: Container(
-          margin: const EdgeInsets.symmetric(horizontal: 32),
-          padding: const EdgeInsets.fromLTRB(20, 14, 12, 14),
-          decoration: BoxDecoration(
-            color: const Color(0xE61A1A1A),
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: const Color(0x1AFFFFFF)),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.3),
-                blurRadius: 16,
-                offset: const Offset(0, 4),
-              ),
-            ],
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 36,
-                height: 36,
-                decoration: BoxDecoration(
-                  color: const Color(0x18FFFFFF),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: const Icon(Icons.skip_next_rounded,
-                    color: Color(0xFFE8E8E8)),
-              ),
-              const SizedBox(width: 14),
-              Flexible(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      '即将播放',
-                      style:
-                          TextStyle(color: Color(0x99E8E8E8), fontSize: 11.5),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      ep.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Color(0xFFE8E8E8),
-                        fontSize: 14,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 16),
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                decoration: BoxDecoration(
-                  color: const Color(0x26FFD54F),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Text(
-                  '${_nextEpCountdown}s',
-                  style: const TextStyle(
-                    color: Color(0xFFFFD54F),
-                    fontSize: 16,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 4),
-              Material(
-                color: const Color(0x18FFFFFF),
-                borderRadius: BorderRadius.circular(10),
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(10),
-                  onTap: _cancelNextEp,
-                  child: const SizedBox(
-                    width: 36,
-                    height: 36,
-                    child: Center(
-                      child: Icon(Icons.close_rounded,
-                          color: Color(0xFFE8E8E8), size: 20),
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
+      left: compact ? 16 : null,
+      right: 16,
+      bottom: _showChrome ? 104 : 24,
+      child: SafeArea(
+        top: false,
+        left: compact,
+        child: NextEpisodeCard(
+          nextEpisode: ep,
+          thumbnailUrl: thumbUrl,
+          imageHeaders: headers,
+          countdownSeconds: _nextEpCountdown,
+          totalCountdownSeconds: _nextEpCountdownTotal,
+          onPlayNow: () => _playNextEpisodeNow(),
+          onCancel: () => _cancelNextEp(userDismissed: true),
+          compact: compact,
         ),
       ),
     );

@@ -156,11 +156,9 @@ ExoSubtitleTarget resolveInitialSubtitleSelection({
   final muxedDefault = _preferredMuxed(embySubtitles, nativeTextTracks);
   if (muxedDefault != null) return ExoSubtitleMuxed(muxedDefault);
 
-  // Last resort: an embedded stream with no native counterpart — let Emby try
-  // to extract it rather than showing nothing.
-  final fallback = _anyPlayableTextSubtitle(embySubtitles);
-  if (fallback != null) return ExoSubtitleExternal(fallback);
-
+  // Never fall back to fetching embedded (muxed) subtitles through Emby's
+  // `/Subtitles/{index}/Stream.srt` API — on remote STRM media that triggers
+  // a full-file download + ffmpeg extraction on the metered VPS.
   return const ExoSubtitleOff();
 }
 
@@ -168,13 +166,6 @@ ExoSubtitleTarget resolveInitialSubtitleSelection({
 EmbySubtitleOption? _flaggedStream(List<EmbySubtitleOption> subs) {
   for (final t in subs) {
     if (t.isDefault || t.isForced) return t;
-  }
-  return null;
-}
-
-EmbySubtitleOption? _anyPlayableTextSubtitle(List<EmbySubtitleOption> subs) {
-  for (final t in subs) {
-    if (t.isExoPlayableTextSubtitle) return t;
   }
   return null;
 }
@@ -202,22 +193,17 @@ EmbySubtitleOption? _preferredExternal(List<EmbySubtitleOption> subs) {
   return ranked;
 }
 
-/// Emby subtitle streams the 外挂 list may offer, i.e. things the app fetches.
+/// Emby subtitle streams the 外挂 list may offer, i.e. real external files
+/// stored next to the video on the server.
 ///
-/// Real external files always qualify. A stream the server reports as embedded
-/// only qualifies when the container exposes no subtitle track at all — then
-/// the Emby API is the only way to show it. When the container does expose
-/// tracks they are listed under 内嵌, and duplicating them here only invites a
-/// tap that cannot work (the API returns nothing for embedded tracks).
+/// Embedded tracks are strictly excluded here so tapping an embedded track can
+/// never invoke Emby's server-side ffmpeg subtitle extractor over remote STRM.
 List<EmbySubtitleOption> externalSubtitleChoices({
   required List<EmbySubtitleOption> embySubtitles,
   required List<ExoPlayerTrack> nativeTextTracks,
 }) {
-  final hasNative = nativeTextTracks.isNotEmpty;
   return embySubtitles
-      .where(
-        (s) => s.isExoPlayableTextSubtitle && (s.isExternal || !hasNative),
-      )
+      .where((s) => s.isExternal && s.isExoPlayableTextSubtitle)
       .toList();
 }
 

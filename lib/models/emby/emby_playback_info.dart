@@ -1,3 +1,5 @@
+import '../../config/app_features.dart';
+import '../../integrations/mp_facade.dart';
 import 'emby_subtitle_option.dart';
 
 /// Parsed playback URL and session metadata from `PlaybackInfo`.
@@ -13,6 +15,7 @@ class EmbyPlaybackInfo {
     this.fallbackStreamUrl,
     this.runTimeTicks,
     this.strmViaEmbyStream = false,
+    this.hasResolvedMediaStreams = false,
   });
 
   final String playSessionId;
@@ -25,6 +28,12 @@ class EmbyPlaybackInfo {
   /// Server-side redirect: open [streamUrl] on Emby; mpv follows the 307 to
   /// the final CDN URL (no client pre-resolve).
   final bool strmViaEmbyStream;
+
+  /// True when Emby already probed this [MediaSource] and returned at least one
+  /// `MediaStreams` entry (e.g. Video/Audio). When true and [subtitles] is
+  /// empty, the item genuinely has no soft/external subtitles, so players can
+  /// skip cold-STRM `PlaybackInfo` subtitle re-polling.
+  final bool hasResolvedMediaStreams;
 
   /// Subtitle tracks from the active [MediaSource], via Emby Subtitles Stream API.
   final List<EmbySubtitleOption> subtitles;
@@ -60,13 +69,17 @@ class EmbyPlaybackInfo {
       fallbackStreamUrl: fallbackStreamUrl,
       runTimeTicks: runTimeTicks,
       strmViaEmbyStream: strmViaEmbyStream,
+      hasResolvedMediaStreams: hasResolvedMediaStreams,
     );
   }
 
-  /// ExoPlayer TV: skip PGS/特效 default; prefer plain SRT/VTT, else ASS via SRT extract.
+  /// ExoPlayer TV: only external text subtitles may be fetched via Emby API.
+  /// Embedded tracks MUST be decoded natively from the container so Emby never
+  /// runs ffmpeg on VPS to download whole remote STRM videos for extraction.
   EmbySubtitleOption? get preferredExoTextSubtitle {
-    final playable =
-        subtitles.where((t) => t.isExoPlayableTextSubtitle).toList();
+    final playable = subtitles
+        .where((t) => t.isExternal && t.isExoPlayableTextSubtitle)
+        .toList();
     if (playable.isEmpty) return null;
 
     for (final t in playable) {
@@ -140,8 +153,12 @@ class EmbyPlaybackInfo {
         if (raw == null || raw.trim().isEmpty) continue;
         final resolved = _resolveToHttpUrl(raw.trim(), serverPublicBase);
         if (resolved == null) continue;
-        final withKey = _appendStreamApiKey(resolved, accessToken);
+        final withKey = isEmbyHostedStreamUrl(resolved, serverPublicBase)
+            ? _appendStreamApiKey(resolved, accessToken)
+            : resolved;
         playSession ??= _readString(src, const ['PlaySessionId', 'playSessionId']);
+        final rawStreams = src['MediaStreams'] ?? src['mediaStreams'];
+        final hasResolvedStreams = rawStreams is List && rawStreams.isNotEmpty;
         final subtitles = _parseSubtitleStreams(
           src,
           itemId: itemId,
@@ -159,6 +176,7 @@ class EmbyPlaybackInfo {
           transcodingUrl: transcodeRaw,
           fallbackStreamUrl: fallbackStreamUrl,
           runTimeTicks: runTime,
+          hasResolvedMediaStreams: hasResolvedStreams,
         );
       }
     }
@@ -197,7 +215,9 @@ String? _resolveFirstPlaybackUrl(
     if (raw == null || raw.trim().isEmpty) continue;
     final resolved = _resolveToHttpUrl(raw.trim(), serverPublicBase);
     if (resolved == null) continue;
-    return _appendStreamApiKey(resolved, accessToken);
+    return isEmbyHostedStreamUrl(resolved, serverPublicBase)
+        ? _appendStreamApiKey(resolved, accessToken)
+        : resolved;
   }
   return null;
 }
@@ -315,8 +335,12 @@ bool needsEmbyStreamProxy(String url, String serverPublicBase) {
   final uri = Uri.tryParse(url);
   if (uri == null || uri.host.isEmpty) return true;
 
+  // Docker hostnames only relevant when the integration enables MoviePilot.
+  final dockerHosts = AppFeatures.moviePilotEnabled
+      ? {'moviepilot', 'movie-pilot'}
+      : <String>{};
   final host = uri.host.toLowerCase();
-  if (host == 'localhost' || host == '127.0.0.1') {
+  if (dockerHosts.contains(host) || host == 'localhost' || host == '127.0.0.1') {
     return true;
   }
 
@@ -331,6 +355,7 @@ bool needsEmbyStreamProxy(String url, String serverPublicBase) {
 
   final path = uri.path.toLowerCase();
   if (path.contains('redirect_url') ||
+      MpFacade.instance.isStrmRedirectPath(path) ||
       (path.contains('/plugin/') && path.contains('redirect'))) {
     return true;
   }
@@ -352,7 +377,7 @@ bool isEmbyHostedStreamUrl(String url, String serverPublicBase) {
 
 /// Canonical direct stream URL through Emby.
 ///
-/// [strmProxy]: match server-side strm proxy — `/Videos/{id}/stream`
+/// [ge2oStrmProxy]: match go-emby2openlist / 网易爆米花 — `/Videos/{id}/stream`
 /// without extension or PlaySessionId, token as `X-Emby-Token` query param.
 String? buildEmbyVideoStreamUrl({
   required String serverPublicBase,
@@ -362,19 +387,19 @@ String? buildEmbyVideoStreamUrl({
   String? accessToken,
   int? startTimeTicks,
   bool directStream = true,
-  bool strmProxy = false,
+  bool ge2oStrmProxy = false,
 }) {
   final origin = _serverOrigin(serverPublicBase);
   if (origin == null) return null;
 
   final embyPrefix = _embyPathPrefix(serverPublicBase);
-  final path = strmProxy
+  final path = ge2oStrmProxy
       ? '$embyPrefix/Videos/$itemId/stream'
       : '$embyPrefix/Videos/$itemId/stream.mkv';
 
   final query = <String, String>{
     'MediaSourceId': mediaSourceId,
-    if (!strmProxy) ...{
+    if (!ge2oStrmProxy) ...{
       'PlaySessionId': playSessionId.trim().isEmpty
           ? 'media-client-${DateTime.now().millisecondsSinceEpoch}'
           : playSessionId,
@@ -383,13 +408,13 @@ String? buildEmbyVideoStreamUrl({
     if (startTimeTicks != null && startTimeTicks > 0) 'StartTimeTicks': '$startTimeTicks',
   };
   final resolved = origin.replace(path: path, queryParameters: query).toString();
-  return _appendStreamApiKey(resolved, accessToken, useEmbyTokenParam: strmProxy);
+  return _appendStreamApiKey(resolved, accessToken, useEmbyTokenParam: ge2oStrmProxy);
 }
 
 /// Picks the stream URL clients should open in mpv.
 ///
 /// Strm / server-side redirect paths always go through Emby stream
-/// (server-side strm redirect). Public CDN URLs are opened directly
+/// (go-emby2openlist redirect on server). Public CDN URLs are opened directly
 /// when starting from the beginning; resume still uses Emby.
 String resolvePlaybackStreamUrl({
   required EmbyPlaybackInfo info,
@@ -397,12 +422,14 @@ String resolvePlaybackStreamUrl({
   required String serverPublicBase,
   String? accessToken,
   int? startTimeTicks,
+  bool forceStrmProxy = false,
 }) {
   final direct = info.streamUrl;
   final ticks = startTimeTicks ?? 0;
 
-  if (needsEmbyStreamProxy(direct, serverPublicBase)) {
-    // Strm: no StartTimeTicks on /stream (server-side proxy). Resume via PlaybackInfo body + CDN seek.
+  if (forceStrmProxy || needsEmbyStreamProxy(direct, serverPublicBase)) {
+    // Strm: always use /stream?Static=true so go-emby2openlist issues a 302 to
+    // cloud CDN and never falls into Emby server-side HLS transcoding on VPS.
     final embyStream = buildEmbyVideoStreamUrl(
       serverPublicBase: serverPublicBase,
       itemId: itemId,
@@ -410,7 +437,7 @@ String resolvePlaybackStreamUrl({
       playSessionId: info.playSessionId,
       accessToken: accessToken,
       directStream: true,
-      strmProxy: true,
+      ge2oStrmProxy: true,
     );
     return embyStream ?? direct;
   }

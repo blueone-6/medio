@@ -46,20 +46,7 @@ class MediaBadges extends StatelessWidget {
     }
   }
 
-  /// Dark ink used when a spec swatch is too light for white text.
-  static const Color _darkInk = Color(0xFF1A1A1E); // ink-primary-light
-
-  /// Pick whichever of white / dark ink gives the better contrast against the
-  /// swatch. A single fixed foreground can't work here: the spec colors span
-  /// near-white amber (`#FFCA28` ≈ 1.5:1 on white) to mid-dark purple
-  /// (`#7A6A94`). Guarantees the 10px label clears WCAG AA (4.5:1) in both
-  /// light and dark themes.
-  static Color _fg(Color bg) {
-    final l = bg.computeLuminance();
-    final onWhite = 1.05 / (l + 0.05);
-    final onInk = (l + 0.05) / (_darkInk.computeLuminance() + 0.05);
-    return onInk > onWhite ? _darkInk : Colors.white;
-  }
+  static Color _fg(Color bg) => AppColors.contrastForeground(bg);
 
   @override
   Widget build(BuildContext context) {
@@ -87,8 +74,12 @@ class MediaBadges extends StatelessWidget {
     final bg = _bg(colors, b);
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: bg,
+        color: bg.withValues(alpha: 0.84),
         borderRadius: AppRadius.xsR,
+        border: Border.all(
+          color: Colors.white.withValues(alpha: 0.18),
+          width: 0.5,
+        ),
       ),
       child: Padding(
         padding: pad,

@@ -42,7 +42,7 @@ class HomeMediaTypeBadge extends StatelessWidget {
   const HomeMediaTypeBadge({
     super.key,
     required this.label,
-    this.useBlur = true,
+    this.useBlur = false,
   });
 
   final String label;
@@ -76,7 +76,7 @@ class HomeRatingBadge extends StatelessWidget {
   const HomeRatingBadge({
     super.key,
     required this.label,
-    this.useBlur = true,
+    this.useBlur = false,
     this.showStar = true,
   });
 
@@ -120,7 +120,7 @@ class HomeRatingBadge extends StatelessWidget {
   }
 }
 
-/// "new" pill - matches [HomeRatingBadge] glass pill style.
+/// "新入库" pill - matches [HomeRatingBadge] monochrome obsidian pill style.
 class HomeRecentAddedBadge extends StatelessWidget {
   const HomeRecentAddedBadge({super.key});
 
@@ -129,16 +129,16 @@ class HomeRecentAddedBadge extends StatelessWidget {
     final cs = Theme.of(context).colorScheme;
     final textColor = HomeGlassTokens.ratingBadgeForeground(cs);
     return _HomeBadgeShell(
-      useBlur: HomeGlassTokens.usePosterBlur(cs),
+      useBlur: false,
       fillColor: HomeGlassTokens.ratingBadgeFill(cs),
       borderColor: HomeGlassTokens.ratingBadgeBorder(cs),
       child: Text(
-        'new',
+        '新入库',
         textAlign: TextAlign.center,
         textHeightBehavior: HomeBadgeMetrics.textHeightBehavior,
         strutStyle: HomeBadgeMetrics.ratingStrutStyle,
         style: HomeTypography.captionXs(textColor, fontWeight: FontWeight.w700)
-            .copyWith(letterSpacing: 0.5, height: 1.0),
+            .copyWith(letterSpacing: 0, height: 1.0),
       ),
     );
   }
@@ -163,7 +163,7 @@ class _HomeBadgeShell extends StatelessWidget {
       decoration: BoxDecoration(
         color: fillColor,
         borderRadius: AppRadius.xsR,
-        border: Border.all(color: borderColor),
+        border: Border.all(color: borderColor, width: 0.5),
       ),
       child: Padding(
         padding: const EdgeInsets.symmetric(

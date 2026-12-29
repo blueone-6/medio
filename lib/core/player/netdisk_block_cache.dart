@@ -94,6 +94,23 @@ class NetdiskBlockCache {
   }
 
   int _tmpSeq = 0;
+  int _writtenBytesSinceEnforce = 0;
+  Future<void>? _enforceInFlight;
+
+  /// Triggers an asynchronous single-flight eviction pass once cumulative
+  /// writes reach a meaningful threshold (max 64 MiB or 1/4 of [limitBytes]).
+  void _maybeScheduleEnforce(int addedBytes) {
+    _writtenBytesSinceEnforce += addedBytes;
+    final threshold = (limitBytes ~/ 4).clamp(1, 64 * 1024 * 1024);
+    if (_writtenBytesSinceEnforce < threshold) return;
+    if (_enforceInFlight != null) return;
+    _writtenBytesSinceEnforce = 0;
+    final task = enforceLimit();
+    _enforceInFlight = task;
+    unawaited(task.whenComplete(() {
+      if (identical(_enforceInFlight, task)) _enforceInFlight = null;
+    }));
+  }
 
   /// Deletes a cached block (e.g. one that turned out to be truncated).
   Future<void> delete(String cacheKey, int blockIndex) async {
@@ -115,7 +132,10 @@ class NetdiskBlockCache {
     final tmp = File('${target.path}.${_tmpSeq++}$_tmpExt');
     try {
       await target.parent.create(recursive: true);
-      await tmp.writeAsBytes(bytes, flush: true);
+      // Skip synchronous fsync (`flush: true`) for disposable cache blocks:
+      // incomplete `.tmp` files are pruned on startup and short blocks are
+      // validated against `expectedBlockLength`.
+      await tmp.writeAsBytes(bytes);
       try {
         await tmp.rename(target.path);
       } on FileSystemException {
@@ -126,6 +146,7 @@ class NetdiskBlockCache {
         } catch (_) {}
         await tmp.rename(target.path);
       }
+      _maybeScheduleEnforce(bytes.length);
     } catch (e) {
       AppLog.instance.d('NetdiskCache', 'write failed $cacheKey/$blockIndex: $e');
       try {
@@ -151,7 +172,17 @@ class NetdiskBlockCache {
           lastUsed: stat.modified,
         ));
       }
-      final doomed = blocksToEvict(entries, limitBytes);
+      // Check against the configured hard cap first; once exceeded on large
+      // caches (>= 128 MiB), evict down to a 90% low-water mark so steady-state
+      // 4K playback does not re-scan the entire cache directory every 64 MiB.
+      final overLimit = blocksToEvict(entries, limitBytes);
+      if (overLimit.isEmpty) return;
+      final lowWaterCap = limitBytes >= 128 * 1024 * 1024
+          ? (limitBytes * 9) ~/ 10
+          : limitBytes;
+      final doomed = lowWaterCap < limitBytes
+          ? blocksToEvict(entries, lowWaterCap)
+          : overLimit;
       if (doomed.isEmpty) return;
       for (final path in doomed) {
         try {
@@ -197,18 +228,38 @@ class NetdiskBlockCache {
   }
 
   Future<void> _pruneEmptyDirs() async {
-    try {
-      await for (final entity in rootDir.list()) {
-        if (entity is Directory) {
-          final children = await entity.list().toList();
-          if (children.isEmpty) {
-            try {
-              await entity.delete();
-            } catch (_) {}
+    Future<bool> prune(Directory dir, {required bool isRoot}) async {
+      var hasBlocks = false;
+      final staleFiles = <File>[];
+      try {
+        await for (final entity in dir.list()) {
+          if (entity is Directory) {
+            final childHasBlocks = await prune(entity, isRoot: false);
+            if (childHasBlocks) hasBlocks = true;
+          } else if (entity is File) {
+            if (entity.path.endsWith(_ext)) {
+              hasBlocks = true;
+            } else if (entity.uri.pathSegments.last == 'total.txt') {
+              staleFiles.add(entity);
+            }
           }
         }
-      }
-    } catch (_) {}
+        if (!isRoot && !hasBlocks) {
+          for (final f in staleFiles) {
+            try {
+              await f.delete();
+            } catch (_) {}
+          }
+          final remaining = await dir.list().toList();
+          if (remaining.isEmpty) {
+            await dir.delete();
+          }
+        }
+      } catch (_) {}
+      return hasBlocks;
+    }
+
+    await prune(rootDir, isRoot: true);
   }
 
   static String _sanitize(String segment) =>

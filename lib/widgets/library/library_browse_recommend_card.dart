@@ -91,7 +91,9 @@ class LibraryBrowseRecommendCard extends ConsumerWidget {
       maxPosterHeight: maxPosterHeight,
       useHomeTypography: tvMode || usePcRecommendStyle,
       tvMode: tvMode,
-      showCaption: !tvMode && !usePcRecommendStyle,
+      // v2.1 Clean Poster Rule: both Mobile and Desktop render clean 2:3 posters
+      // with crisp titles below instead of smearing dark scrims across artwork.
+      showCaption: !tvMode,
       onOpenDetail: () => openLibraryMediaItemDetail(
         context,
         item,

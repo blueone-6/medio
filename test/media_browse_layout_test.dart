@@ -56,6 +56,8 @@ Future<void> _pumpBrowse(
   required Size size,
   required TargetPlatform platform,
   int count = 8,
+  ValueNotifier<bool>? searchOpenNotifier,
+  bool allTypes = false,
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1.0;
@@ -75,7 +77,14 @@ Future<void> _pumpBrowse(
           (ref) => _FakeEmbyService(ref.watch(settingsServiceProvider), count),
         ),
       ],
-      child: const MaterialApp(home: Scaffold(body: MediaBrowseView())),
+      child: MaterialApp(
+        home: Scaffold(
+          body: MediaBrowseView(
+            allTypes: allTypes,
+            searchOpenNotifier: searchOpenNotifier,
+          ),
+        ),
+      ),
     ),
   );
   await tester.pump();
@@ -88,10 +97,12 @@ void main() {
       tester,
       size: const Size(1440, 900),
       platform: TargetPlatform.windows,
+      allTypes: true,
     );
 
     expect(find.text('影视'), findsOneWidget);
     expect(find.text('共 8 部'), findsOneWidget);
+    expect(find.byTooltip('筛选与排序'), findsOneWidget);
     expect(find.byType(LibraryBrowseRecommendCard), findsWidgets);
 
     final titleLeft = tester.getTopLeft(find.text('影视')).dx;
@@ -103,16 +114,27 @@ void main() {
     debugDefaultTargetPlatformOverride = null;
   });
 
-  testWidgets('手机：chip 命中区 ≥48dp，标题不重复', (tester) async {
+  testWidgets('手机：三列网格、chip 命中区 ≥48dp、标题不重复', (tester) async {
     await _pumpBrowse(
       tester,
       size: const Size(390, 844),
       platform: TargetPlatform.android,
     );
 
-    // 手机端标题由 AppBar 提供，页内不再重复。
+    // 手机端标题由 Shell 页头提供，页内不再重复；计数行下沉，不占首屏。
     expect(find.text('影视'), findsNothing);
-    expect(find.text('共 8 部'), findsOneWidget);
+    expect(find.text('共 8 部'), findsNothing);
+
+    // 三列海报：首屏密度是这次重构的核心契约。
+    final grid = tester.widget<SliverGrid>(find.byType(SliverGrid));
+    final delegate =
+        grid.gridDelegate as SliverGridDelegateWithFixedCrossAxisCount;
+    expect(delegate.crossAxisCount, 3);
+    expect(delegate.crossAxisSpacing, 10);
+    expect(
+      tester.getTopLeft(find.byType(LibraryBrowseRecommendCard).first).dy,
+      lessThan(120),
+    );
 
     // 分类 chip：命中区由外层 GestureDetector 决定。
     final allChip = find.text('全部');
@@ -122,26 +144,38 @@ void main() {
         .first;
     expect(tester.getSize(chipHit).height, greaterThanOrEqualTo(48));
 
-    // 类型分段：命中区由 InkWell 决定。
-    final kindHit = find
-        .ancestor(of: find.text('剧集').first, matching: find.byType(InkWell))
-        .first;
-    expect(tester.getSize(kindHit).height, greaterThanOrEqualTo(48));
+    // 类型不再出现在筛选行；筛选入口收成一个「筛选」按钮。
+    expect(find.byTooltip('筛选'), findsOneWidget);
 
-    // 排序控件在当前值上可见。
-    expect(find.text('最近更新'), findsOneWidget);
+    // 打开筛选抽屉：类型、分类、排序三层都在，应用后关闭。
+    await tester.tap(find.byTooltip('筛选'));
+    await tester.pumpAndSettle();
+    expect(find.text('筛选'), findsOneWidget);
+    expect(find.text('类型'), findsOneWidget);
+    expect(find.text('分类'), findsOneWidget);
+    expect(find.text('排序'), findsOneWidget);
+    expect(find.text('全部'), findsWidgets);
+    expect(find.text('电影'), findsWidgets);
+    expect(find.text('剧集'), findsWidgets);
+
+    await tester.tap(find.text('应用筛选'));
+    await tester.pumpAndSettle();
+    expect(find.text('类型'), findsNothing);
 
     debugDefaultTargetPlatformOverride = null;
   });
 
   testWidgets('窄屏 + 搜索展开不溢出', (tester) async {
+    final searchOpen = ValueNotifier<bool>(false);
+    addTearDown(searchOpen.dispose);
     await _pumpBrowse(
       tester,
       size: const Size(360, 800),
       platform: TargetPlatform.android,
+      searchOpenNotifier: searchOpen,
     );
 
-    await tester.tap(find.byTooltip('搜索'));
+    searchOpen.value = true;
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.byType(TextField), findsOneWidget);
 

@@ -3,6 +3,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/layout/platform_layout.dart';
 import '../core/theme/app_accent_palette.dart';
+import '../core/theme/app_colors.dart';
+import '../core/theme/app_motion.dart';
+import '../core/theme/app_radius.dart';
 import '../core/theme/app_spacing.dart';
 import '../core/theme/app_text.dart';
 import '../core/theme/app_theme.dart';
@@ -11,7 +14,7 @@ import '../widgets/settings/settings_list_tile.dart';
 import '../widgets/tv/tv_focus_ring.dart';
 import '../widgets/tv/tv_keyboard_handler.dart';
 
-/// 主题设置页：配色方案 + 亮度模式选择。
+/// 主题设置页：8 套策展氛围主题（4 浅 + 4 暗）与可选「跟随系统明暗」日/夜配对。
 class ThemeSettingsScreen extends ConsumerWidget {
   const ThemeSettingsScreen({super.key});
 
@@ -20,211 +23,438 @@ class ThemeSettingsScreen extends ConsumerWidget {
     if (context.isTvUi) {
       return _buildTv(context, ref);
     }
-    return _buildMobile(context, ref);
+    return _buildStandard(context, ref);
+  }
+
+  bool _isSelected(ThemeSettingsState state, AppThemePreset preset) {
+    if (state.followSystem) {
+      return preset.isDark
+          ? state.darkPreset == preset
+          : state.lightPreset == preset;
+    }
+    return state.preset == preset;
+  }
+
+  String? _selectionTag(ThemeSettingsState state, AppThemePreset preset) {
+    if (!_isSelected(state, preset)) return null;
+    if (!state.followSystem) return '当前使用';
+    return preset.isDark ? '夜间主题' : '日间主题';
   }
 
   Widget _buildTv(BuildContext context, WidgetRef ref) {
-    final settings = ref.watch(settingsServiceProvider);
-    final currentVariant = ref.watch(themeVariantProvider);
-    final currentBrightness = ref.watch(themeBrightnessProvider);
-
-    final variants = AppThemeVariant.values
-        .where((v) => v != AppThemeVariant.system)
-        .toList();
-    const brightnessOptions = AppThemeBrightness.values;
+    final state = ref.watch(themeSettingsProvider);
+    final notifier = ref.read(themeSettingsProvider.notifier);
+    final darkPresets = AppThemePreset.darkPresets;
+    final lightPresets = AppThemePreset.lightPresets;
+    final cs = Theme.of(context).colorScheme;
 
     return TvScreenShell(
       title: '主题设置',
       body: ListView(
         children: [
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: Text(
-              '配色方案',
-              style: Theme.of(context).textTheme.titleSmall,
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.only(bottom: 16),
-            child: Text(
-              '仅影响强调色与交互元素；背景色固定，随亮度模式切换。',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
-            ),
-          ),
-          Wrap(
-            spacing: 12,
-            runSpacing: 12,
-            children: [
-              for (var i = 0; i < variants.length; i++)
-                _TvThemeSwatch(
-                  variant: variants[i],
-                  selected: currentVariant == variants[i],
-                  autofocus: i == 0,
-                  onActivate: () async {
-                    ref.read(themeVariantProvider.notifier).set(variants[i]);
-                    await settings.setThemeVariant(variants[i]);
-                  },
-                ),
-            ],
-          ),
-          const SizedBox(height: 24),
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: Text(
-              '亮度模式',
-              style: Theme.of(context).textTheme.titleSmall,
-            ),
-          ),
-          for (var i = 0; i < brightnessOptions.length; i++)
-            TvFocusRadioTile<AppThemeBrightness>(
-              value: brightnessOptions[i],
-              groupValue: currentBrightness,
-              title: brightnessOptions[i].label,
-              traversalOrder: 10 + i.toDouble(),
-              onSelected: (val) async {
-                ref.read(themeBrightnessProvider.notifier).set(val);
-                await settings.setThemeBrightness(val);
-              },
-            ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildMobile(BuildContext context, WidgetRef ref) {
-    final settings = ref.watch(settingsServiceProvider);
-    final currentVariant = ref.watch(themeVariantProvider);
-    final currentBrightness = ref.watch(themeBrightnessProvider);
-
-    final variants = AppThemeVariant.values
-        .where((v) => v != AppThemeVariant.system)
-        .toList();
-
-    const brightnessOptions = AppThemeBrightness.values;
-
-    return Scaffold(
-      appBar: AppBar(title: const Text('主题设置')),
-      body: ListView(
-        children: [
-          SettingsListGroup(
-            title: '配色方案',
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(AppSpacing.lg, 0, AppSpacing.lg, AppSpacing.sm),
-                child: Text(
-                  '仅影响强调色与交互元素；背景色固定，随亮度模式切换。',
-                  style: AppTextStyles.cardMeta(context),
-                ),
+          TvFocusListTile(
+            traversalOrder: 1,
+            icon: Icons.brightness_auto_outlined,
+            title: '跟随系统',
+            subtitle: state.followSystem
+                ? '随系统外观自动切换深浅主题'
+                : '手动选择固定主题',
+            trailing: IgnorePointer(
+              child: Switch(
+                value: state.followSystem,
+                onChanged: (_) {},
               ),
+            ),
+            onActivate: () => notifier.setFollowSystem(!state.followSystem),
+          ),
+          const SizedBox(height: AppSpacing.xl),
+          _TvSectionHeader(
+            title: '浅色主题',
+            hint: state.followSystem ? '系统浅色模式时使用' : '',
+            color: cs.onSurfaceVariant,
+          ),
+          const SizedBox(height: AppSpacing.md),
+          Wrap(
+            spacing: AppSpacing.lg,
+            runSpacing: AppSpacing.lg,
+            children: [
+              for (var i = 0; i < lightPresets.length; i++)
+                _TvThemePresetCard(
+                  preset: lightPresets[i],
+                  selected: _isSelected(state, lightPresets[i]),
+                  selectionTag: _selectionTag(state, lightPresets[i]),
+                  autofocus: i == 0,
+                  onActivate: () => notifier.selectPreset(lightPresets[i]),
+                ),
             ],
           ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md),
-            child: Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: variants.map((v) {
-                final selected = currentVariant == v;
-                return _ThemeSwatch(
-                  variant: v,
-                  selected: selected,
-                  onTap: () async {
-                    ref.read(themeVariantProvider.notifier).set(v);
-                    await settings.setThemeVariant(v);
-                  },
-                );
-              }).toList(),
-            ),
+          const SizedBox(height: AppSpacing.xl),
+          _TvSectionHeader(
+            title: '深色主题',
+            hint: state.followSystem ? '系统深色模式时使用' : '',
+            color: cs.onSurfaceVariant,
           ),
-          const SizedBox(height: AppSpacing.lg),
-          RadioGroup<AppThemeBrightness>(
-            groupValue: currentBrightness,
-            onChanged: (val) async {
-              if (val == null) return;
-              ref.read(themeBrightnessProvider.notifier).set(val);
-              await settings.setThemeBrightness(val);
-            },
-            child: SettingsListGroup(
-              title: '亮度模式',
-              children: [
-                for (final b in brightnessOptions)
-                  RadioListTile<AppThemeBrightness>(
-                    value: b,
-                    title: Text(b.label),
-                    activeColor: Theme.of(context).colorScheme.primary,
-                  ),
-              ],
-            ),
+          const SizedBox(height: AppSpacing.md),
+          Wrap(
+            spacing: AppSpacing.lg,
+            runSpacing: AppSpacing.lg,
+            children: [
+              for (final preset in darkPresets)
+                _TvThemePresetCard(
+                  preset: preset,
+                  selected: _isSelected(state, preset),
+                  selectionTag: _selectionTag(state, preset),
+                  onActivate: () => notifier.selectPreset(preset),
+                ),
+            ],
           ),
           const SizedBox(height: AppSpacing.xl),
         ],
       ),
     );
   }
+
+  Widget _buildStandard(BuildContext context, WidgetRef ref) {
+    final state = ref.watch(themeSettingsProvider);
+    final notifier = ref.read(themeSettingsProvider.notifier);
+    final darkPresets = AppThemePreset.darkPresets;
+    final lightPresets = AppThemePreset.lightPresets;
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('主题设置')),
+      body: Align(
+        alignment: Alignment.topCenter,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 880),
+          child: ListView(
+            padding: const EdgeInsets.only(bottom: AppSpacing.xxl),
+            children: [
+              SettingsListGroup(
+                title: '外观',
+                children: [
+                  SettingsListTile(
+                    icon: Icons.brightness_auto_outlined,
+                    title: '跟随系统',
+                    subtitle: state.followSystem
+                        ? '随系统自动切换深浅主题，播放页保持深色'
+                        : '手动选择主题，播放页保持深色',
+                    showChevron: false,
+                    trailing: Switch(
+                      value: state.followSystem,
+                      onChanged: notifier.setFollowSystem,
+                    ),
+                    onTap: () => notifier.setFollowSystem(!state.followSystem),
+                  ),
+                ],
+              ),
+              _PresetGroupSection(
+                title: '浅色主题',
+                subtitle: state.followSystem
+                    ? '日间：${state.lightPreset.label}'
+                    : '',
+                presets: lightPresets,
+                isSelected: (p) => _isSelected(state, p),
+                selectionTag: (p) => _selectionTag(state, p),
+                onSelect: notifier.selectPreset,
+              ),
+              _PresetGroupSection(
+                title: '深色主题',
+                subtitle: state.followSystem
+                    ? '夜间：${state.darkPreset.label}'
+                    : '',
+                presets: darkPresets,
+                isSelected: (p) => _isSelected(state, p),
+                selectionTag: (p) => _selectionTag(state, p),
+                onSelect: notifier.selectPreset,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }
 
-class _TvThemeSwatch extends StatelessWidget {
-  const _TvThemeSwatch({
-    required this.variant,
+class _TvSectionHeader extends StatelessWidget {
+  const _TvSectionHeader({
+    required this.title,
+    required this.hint,
+    required this.color,
+  });
+
+  final String title;
+  final String hint;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.baseline,
+      textBaseline: TextBaseline.alphabetic,
+      children: [
+        Text(
+          title,
+          style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                fontWeight: FontWeight.w600,
+              ),
+        ),
+        if (hint.isNotEmpty) ...[
+          const SizedBox(width: AppSpacing.md),
+          Text(
+            hint,
+            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                  color: color,
+                ),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+class _PresetGroupSection extends StatelessWidget {
+  const _PresetGroupSection({
+    required this.title,
+    required this.subtitle,
+    required this.presets,
+    required this.isSelected,
+    required this.selectionTag,
+    required this.onSelect,
+  });
+
+  final String title;
+  final String subtitle;
+  final List<AppThemePreset> presets;
+  final bool Function(AppThemePreset) isSelected;
+  final String? Function(AppThemePreset) selectionTag;
+  final ValueChanged<AppThemePreset> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        AppSpacing.lg,
+        AppSpacing.lg,
+        AppSpacing.lg,
+        AppSpacing.sm,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            title,
+            style: AppTextStyles.sectionTitle(context).copyWith(
+              fontSize: 16,
+              color: cs.onSurface,
+            ),
+          ),
+          if (subtitle.isNotEmpty) ...[
+            const SizedBox(height: 2),
+            Text(subtitle, style: AppTextStyles.cardMeta(context)),
+          ],
+          const SizedBox(height: AppSpacing.md),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final columns = constraints.maxWidth >= 720
+                  ? 4
+                  : (constraints.maxWidth >= 520 ? 3 : 2);
+              const spacing = AppSpacing.md;
+              final tileWidth =
+                  (constraints.maxWidth - spacing * (columns - 1)) / columns;
+              return Wrap(
+                spacing: spacing,
+                runSpacing: spacing,
+                children: [
+                  for (final preset in presets)
+                    SizedBox(
+                      width: tileWidth,
+                      child: _ThemePresetCard(
+                        preset: preset,
+                        selected: isSelected(preset),
+                        selectionTag: selectionTag(preset),
+                        onTap: () => onSelect(preset),
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 手机 / 桌面端策展主题预览卡。
+class _ThemePresetCard extends StatelessWidget {
+  const _ThemePresetCard({
+    required this.preset,
+    required this.selected,
+    required this.onTap,
+    this.selectionTag,
+  });
+
+  final AppThemePreset preset;
+  final bool selected;
+  final String? selectionTag;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final duration = AppMotion.effectiveDuration(context, AppMotion.base);
+
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: '${preset.label}，${preset.subtitle}',
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: AppRadius.mdR,
+          child: AnimatedContainer(
+            duration: duration,
+            curve: AppMotion.emphasized,
+            decoration: BoxDecoration(
+              color: selected
+                  ? (cs.brightness == Brightness.dark
+                      ? cs.primaryContainer.withValues(alpha: 0.62)
+                      : cs.primaryContainer)
+                  : (cs.brightness == Brightness.dark
+                      ? cs.surfaceContainerHigh
+                      : cs.surfaceContainerLowest),
+              borderRadius: AppRadius.mdR,
+              border: Border.all(
+                color: selected ? cs.primary : cs.outlineVariant.withValues(alpha: 0.7),
+                width: selected ? 2 : 1,
+              ),
+            ),
+            padding: const EdgeInsets.all(AppSpacing.sm),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _ThemeCinemaPreview(preset: preset, height: 78),
+                const SizedBox(height: AppSpacing.sm),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        preset.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppTextStyles.cardTitle(context).copyWith(
+                          color: selected ? cs.onPrimaryContainer : cs.onSurface,
+                        ),
+                      ),
+                    ),
+                    if (selected)
+                      Icon(
+                        Icons.check_circle,
+                        size: 16,
+                        color: cs.brightness == Brightness.dark
+                            ? cs.primary
+                            : cs.onPrimaryContainer,
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  selectionTag ?? preset.subtitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppTextStyles.cardMeta(context).copyWith(
+                    color: selected
+                        ? cs.onPrimaryContainer.withValues(alpha: 0.85)
+                        : cs.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// TV 端 D-Pad 策展主题预览卡。
+class _TvThemePresetCard extends StatelessWidget {
+  const _TvThemePresetCard({
+    required this.preset,
     required this.selected,
     required this.onActivate,
+    this.selectionTag,
     this.autofocus = false,
   });
 
-  final AppThemeVariant variant;
+  final AppThemePreset preset;
   final bool selected;
+  final String? selectionTag;
   final VoidCallback onActivate;
   final bool autofocus;
 
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final accent = AppAccentPalette.forVariant(variant, cs.brightness);
-    final previewColor = variant.seedColor ?? accent.primary;
+    final duration = AppMotion.effectiveDuration(context, AppMotion.base);
 
     return TvFocusRing(
       autofocus: autofocus,
       onActivate: onActivate,
-      borderRadius: 12,
+      borderRadius: AppRadius.md,
       scaleFocused: true,
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 200),
-        width: 88,
-        padding: const EdgeInsets.symmetric(vertical: 10),
+        duration: duration,
+        curve: AppMotion.emphasized,
+        width: 210,
+        padding: const EdgeInsets.all(AppSpacing.md),
         decoration: BoxDecoration(
-          color: selected ? cs.primaryContainer : cs.surfaceContainerHighest,
-          borderRadius: BorderRadius.circular(12),
+          color: selected
+              ? cs.primaryContainer.withValues(alpha: cs.brightness == Brightness.dark ? 0.6 : 0.8)
+              : (cs.brightness == Brightness.dark
+                  ? cs.surfaceContainerHigh
+                  : cs.surfaceContainerLowest),
+          borderRadius: AppRadius.mdR,
+          border: Border.all(
+            color: selected ? cs.primary : cs.outlineVariant.withValues(alpha: 0.7),
+            width: selected ? 2 : 1,
+          ),
         ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Container(
-              width: 36,
-              height: 36,
-              decoration: BoxDecoration(
-                color: previewColor,
-                shape: BoxShape.circle,
-                border: variant == AppThemeVariant.pureDark
-                    ? Border.all(color: cs.outlineVariant, width: 1.5)
-                    : null,
-              ),
+            _ThemeCinemaPreview(preset: preset, height: 84),
+            const SizedBox(height: AppSpacing.sm),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    preset.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppTextStyles.cardTitle(context).copyWith(
+                      color: selected ? cs.onPrimaryContainer : cs.onSurface,
+                    ),
+                  ),
+                ),
+                if (selected)
+                  Icon(Icons.check_circle, size: 16, color: cs.primary),
+              ],
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 2),
             Text(
-              variant.label,
-              style: TextStyle(
-                fontSize: 12,
-                color: selected ? cs.primary : cs.onSurface,
-                fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+              selectionTag ?? preset.subtitle,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: AppTextStyles.cardMeta(context).copyWith(
+                color: selected
+                    ? cs.onPrimaryContainer.withValues(alpha: 0.85)
+                    : cs.onSurfaceVariant,
               ),
             ),
-            if (selected)
-              Padding(
-                padding: const EdgeInsets.only(top: 4),
-                child: Icon(Icons.check, size: 14, color: cs.primary),
-              ),
           ],
         ),
       ),
@@ -232,68 +462,170 @@ class _TvThemeSwatch extends StatelessWidget {
   }
 }
 
-/// 单个主题色块（选中时显示边框 + 勾）。
-class _ThemeSwatch extends StatelessWidget {
-  const _ThemeSwatch({
-    required this.variant,
-    required this.selected,
-    required this.onTap,
+/// 微型「私人影院 × 家庭画册」主题预览：真实呈现画布底色、无边框大片舞台、
+/// 播放强调色与 3 张 2:3 纯净海报货架。
+class _ThemeCinemaPreview extends StatelessWidget {
+  const _ThemeCinemaPreview({
+    required this.preset,
+    required this.height,
   });
 
-  final AppThemeVariant variant;
-  final bool selected;
-  final VoidCallback onTap;
+  final AppThemePreset preset;
+  final double height;
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    final accent = AppAccentPalette.forVariant(variant, cs.brightness);
-    final previewColor = variant.seedColor ?? accent.primary;
+    final palette = AppThemePalettes.forPreset(preset);
+    final pcs = palette.colorScheme;
+    final pColors = AppColors.forPreset(preset, pcs);
+    final posterSurface =
+        preset.isDark ? pcs.surfaceContainerHigh : pcs.surfaceContainer;
 
-    return GestureDetector(
-      onTap: onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 200),
-        curve: Curves.easeOutCubic,
-        width: 64,
-        padding: const EdgeInsets.symmetric(vertical: 8),
+    return ExcludeSemantics(
+      child: Container(
+        height: height,
         decoration: BoxDecoration(
-          color: selected ? cs.primaryContainer : cs.surfaceContainerHighest,
-          borderRadius: BorderRadius.circular(12),
+          color: pcs.surface,
+          borderRadius: AppRadius.smR,
           border: Border.all(
-            color: selected ? cs.primary : Colors.transparent,
-            width: 2,
+            color: pcs.outlineVariant.withValues(alpha: 0.72),
+            width: 1,
           ),
         ),
+        clipBehavior: Clip.antiAlias,
         child: Column(
-          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Container(
-              width: 32,
-              height: 32,
-              decoration: BoxDecoration(
-                color: previewColor,
-                shape: BoxShape.circle,
-                border: variant == AppThemeVariant.pureDark
-                    ? Border.all(color: cs.outlineVariant, width: 1.5)
-                    : null,
+            // 上半部：全出血影院 Hero 缩略舞台 + 主题色播放微标
+            Expanded(
+              flex: 5,
+              child: Container(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [
+                      pcs.primary.withValues(alpha: preset.isDark ? 0.28 : 0.22),
+                      pcs.surfaceContainerHigh,
+                    ],
+                  ),
+                ),
+                padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    // 顶部极简色阶样本点（画布 / 表面 / 强调色）
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        _SwatchDot(color: pcs.surfaceContainerHighest),
+                        const SizedBox(width: 3),
+                        _SwatchDot(color: pcs.primaryContainer),
+                        const SizedBox(width: 3),
+                        _SwatchDot(color: pcs.primary),
+                      ],
+                    ),
+                    Row(
+                      children: [
+                        Container(
+                          width: 16,
+                          height: 16,
+                          decoration: BoxDecoration(
+                            color: pColors.playAction,
+                            borderRadius: BorderRadius.circular(5),
+                          ),
+                          child: Icon(
+                            Icons.play_arrow_rounded,
+                            size: 11,
+                            color: pColors.onPlayAction,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                height: 4.5,
+                                width: 42,
+                                decoration: BoxDecoration(
+                                  color: pcs.onSurface.withValues(alpha: 0.88),
+                                  borderRadius: AppRadius.pillR,
+                                ),
+                              ),
+                              const SizedBox(height: 3),
+                              Container(
+                                height: 3,
+                                width: 26,
+                                decoration: BoxDecoration(
+                                  color: pcs.onSurfaceVariant
+                                      .withValues(alpha: 0.65),
+                                  borderRadius: AppRadius.pillR,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
               ),
             ),
-            const SizedBox(height: 6),
-            Text(
-              variant.label,
-              style: TextStyle(
-                fontSize: 11,
-                color: selected ? cs.primary : cs.onSurface,
-                fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+            // 下半部：3 张纯净小海报货架
+            Expanded(
+              flex: 4,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(8, 5, 8, 6),
+                child: Row(
+                  children: [
+                    for (var i = 0; i < 3; i++) ...[
+                      if (i > 0) const SizedBox(width: 5),
+                      Expanded(
+                        child: Container(
+                          decoration: BoxDecoration(
+                            color: i == 0
+                                ? pcs.primaryContainer
+                                    .withValues(alpha: preset.isDark ? 0.55 : 0.7)
+                                : posterSurface,
+                            borderRadius: BorderRadius.circular(4),
+                            border: Border.all(
+                              color: pcs.outlineVariant.withValues(alpha: 0.45),
+                              width: 0.6,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
               ),
             ),
-            if (selected)
-              Padding(
-                padding: const EdgeInsets.only(top: 2),
-                child: Icon(Icons.check, size: 14, color: cs.primary),
-              ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SwatchDot extends StatelessWidget {
+  const _SwatchDot({required this.color});
+
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 6,
+      height: 6,
+      decoration: BoxDecoration(
+        color: color,
+        shape: BoxShape.circle,
+        border: Border.all(
+          color: Colors.black.withValues(alpha: 0.16),
+          width: 0.5,
         ),
       ),
     );

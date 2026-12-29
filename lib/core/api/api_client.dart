@@ -3,7 +3,7 @@ import 'package:dio/dio.dart';
 import '../../config/app_config.dart';
 import 'api_interceptor.dart';
 
-/// Factory for configured [Dio] instances.
+/// Factory for configured [Dio] instances (Emby / MoviePilot use separate bases).
 Dio createDio({
   String? baseUrl,
   Map<String, dynamic>? defaultHeaders,

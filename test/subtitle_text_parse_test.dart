@@ -104,5 +104,19 @@ void main() {
       );
       expect(activeSubtitleCue(cues, const Duration(seconds: 15), -3000), isNull);
     });
+
+    test('activeSubtitleCues returns all overlapping cues', () {
+      final overlapping = parseSubtitleText(
+        '00:00:10,000 --> 00:00:15,000\nSpeaker 1\n\n'
+        '00:00:12,000 --> 00:00:16,000\nSpeaker 2\n',
+        format: 'srt',
+      );
+      final active = activeSubtitleCues(
+        overlapping,
+        const Duration(seconds: 13),
+        0,
+      );
+      expect(active.map((c) => c.lines.single).toList(), ['Speaker 1', 'Speaker 2']);
+    });
   });
 }

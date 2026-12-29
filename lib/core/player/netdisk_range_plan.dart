@@ -46,9 +46,12 @@ ResolvedRange resolveRangeRequest(String? rangeHeader, int? total) {
 
   // Suffix form `bytes=-N`: the last N bytes.
   if (startRaw.isEmpty) {
-    if (endRaw.isEmpty || total == null) return const ResolvedRange(0, null);
+    if (endRaw.isEmpty || total == null || total <= 0) {
+      return const ResolvedRange(0, null);
+    }
     final n = int.tryParse(endRaw) ?? 0;
-    final start = (total - n).clamp(0, total);
+    if (n <= 0) return wholeFile();
+    final start = (total - n).clamp(0, total - 1);
     return ResolvedRange(start, total - 1);
   }
 
@@ -56,8 +59,11 @@ ResolvedRange resolveRangeRequest(String? rangeHeader, int? total) {
   final start = (total != null && parsedStart > total) ? total : parsedStart;
 
   if (endRaw.isEmpty) return ResolvedRange(start, null);
-  final end = int.tryParse(endRaw) ?? start;
-  return ResolvedRange(start, end);
+  final parsedEnd = int.tryParse(endRaw) ?? start;
+  final clampedEnd =
+      (total != null && total > 0 && parsedEnd >= total) ? total - 1 : parsedEnd;
+  if (clampedEnd < start) return wholeFile();
+  return ResolvedRange(start, clampedEnd);
 }
 
 /// Block indices covering the half-open byte range `[start, endExclusive)`.

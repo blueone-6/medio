@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
 
+import 'app_accent_palette.dart';
+import 'app_theme_variant.dart';
+
 /// 语义化颜色令牌（超出 [ColorScheme] 的应用专属语义色）。
 ///
-/// 作为 [ThemeExtension] 注入 [ThemeData.extensions]，随亮暗/变体变化。
+/// 作为 [ThemeExtension] 注入 [ThemeData.extensions]，随主题预设变化。
 /// 取值：`Theme.of(context).extension<AppColors>()!` 或便捷扩展 `context.appColors`。
 @immutable
 class AppColors extends ThemeExtension<AppColors> {
@@ -30,11 +33,22 @@ class AppColors extends ThemeExtension<AppColors> {
     required this.badgeForeground,
   });
 
+  /// 深墨前景色（供浅底规格徽章使用，对应 DESIGN.md `ink-on-accent` / 深墨）。
+  static const Color darkInk = Color(0xFF1A1A1E);
+
+  /// 逐色计算高对比前景（白字或深墨），保证规格徽章在所有主题下满足 WCAG AA (≥4.5:1)。
+  static Color contrastForeground(Color background) {
+    final bgLum = background.computeLuminance();
+    final onWhite = 1.05 / (bgLum + 0.05);
+    final onDark = (bgLum + 0.05) / (darkInk.computeLuminance() + 0.05);
+    return onDark > onWhite ? darkInk : Colors.white;
+  }
+
   /// 成功 / 已播放 / 完成
   final Color success;
   final Color onSuccess;
 
-  /// 警告（部分受限、转码降级等）
+  /// 警告（部分受限、转码降级、退避重试等）
   final Color warning;
   final Color onWarning;
 
@@ -48,7 +62,7 @@ class AppColors extends ThemeExtension<AppColors> {
   /// 评分星标金
   final Color ratingStar;
 
-  /// 海报播放按钮强调色（影院绿）
+  /// 海报/详情页播放主操作色（v2.1：统一跟随主题 primary / onPrimary，消除双主色冲突）
   final Color playAction;
   final Color onPlayAction;
 
@@ -64,36 +78,46 @@ class AppColors extends ThemeExtension<AppColors> {
   final Color skeletonBase;
   final Color skeletonHighlight;
 
-  /// 媒体规格徽章规范色（对齐主流播放器约定）
+  /// 媒体规格徽章底色（v2.1 去彩虹化：统一暗场中性胶囊基调）
   final Color badge4k;
   final Color badgeHdr;
   final Color badgeDolbyVision;
   final Color badgeAtmos;
+
+  /// 通用深色角标前景（规格徽章请优先调用 [contrastForeground]）。
   final Color badgeForeground;
+
+  /// 按主题预设构建语义色。
+  factory AppColors.forPreset(AppThemePreset preset, ColorScheme cs) {
+    return preset.isDark ? AppColors.dark(cs) : AppColors.light(cs);
+  }
 
   /// 亮色主题语义色。
   factory AppColors.light(ColorScheme cs) {
     return AppColors(
       success: const Color(0xFF2E7D32),
       onSuccess: Colors.white,
-      warning: const Color(0xFFF9A825),
-      onWarning: const Color(0xFF1A1A1A),
+      warning: const Color(0xFF9A5B00),
+      onWarning: Colors.white,
       danger: const Color(0xFFC62828),
       onDanger: Colors.white,
       info: const Color(0xFF1565C0),
-      ratingStar: const Color(0xFFF5B100),
-      playAction: const Color(0xFF2E9E4F),
-      onPlayAction: Colors.white,
+      ratingStar: const Color(0xFFD49400),
+      // v2.1：播放主操作收口至当前主题 primary / onPrimary，与色温浑然一体（≥4.5:1）；
+      // 语义绿保留给已观看进度（progressActive）与成功状态（success）。
+      playAction: cs.primary,
+      onPlayAction: cs.onPrimary,
       progressTrack: cs.surfaceContainerHighest,
       progressActive: const Color(0xFF2E9E4F),
       scrim: Colors.black.withValues(alpha: 0.40),
       scrimStrong: Colors.black.withValues(alpha: 0.66),
-      skeletonBase: cs.surfaceContainerHighest,
-      skeletonHighlight: cs.surfaceContainerLow,
-      badge4k: const Color(0xFF1E88E5),
-      badgeHdr: const Color(0xFFF5B100),
-      badgeDolbyVision: const Color(0xFF5C4A78),
-      badgeAtmos: const Color(0xFFB8860B),
+      skeletonBase: cs.surfaceContainerHigh,
+      skeletonHighlight: cs.surfaceContainerLowest,
+      // v2.1 去彩虹化：统一深墨中性胶囊，对标 Infuse / Apple TV 质感。
+      badge4k: const Color(0xFF1E1F24),
+      badgeHdr: const Color(0xFF1E1F24),
+      badgeDolbyVision: const Color(0xFF1E1F24),
+      badgeAtmos: const Color(0xFF1E1F24),
       badgeForeground: Colors.white,
     );
   }
@@ -109,18 +133,20 @@ class AppColors extends ThemeExtension<AppColors> {
       onDanger: const Color(0xFF2A0A0A),
       info: const Color(0xFF64B5F6),
       ratingStar: const Color(0xFFFFC107),
-      playAction: const Color(0xFF43A047),
-      onPlayAction: Colors.white,
+      // v2.1：播放主操作收口至当前主题 primary / onPrimary（全 6 套主题 ≥4.5:1）。
+      playAction: cs.primary,
+      onPlayAction: cs.onPrimary,
       progressTrack: Colors.white.withValues(alpha: 0.20),
       progressActive: const Color(0xFF4CAF50),
       scrim: Colors.black.withValues(alpha: 0.48),
       scrimStrong: Colors.black.withValues(alpha: 0.72),
       skeletonBase: cs.surfaceContainerHigh,
       skeletonHighlight: cs.surfaceContainerHighest,
-      badge4k: const Color(0xFF42A5F5),
-      badgeHdr: const Color(0xFFFFCA28),
-      badgeDolbyVision: const Color(0xFF7A6A94),
-      badgeAtmos: const Color(0xFFFFD54F),
+      // v2.1 去彩虹化：统一暗场中性胶囊基调。
+      badge4k: const Color(0xFF16161B),
+      badgeHdr: const Color(0xFF16161B),
+      badgeDolbyVision: const Color(0xFF16161B),
+      badgeAtmos: const Color(0xFF16161B),
       badgeForeground: Colors.white,
     );
   }
@@ -211,10 +237,10 @@ abstract final class PlayerPaletteDefaults {
   static const Color foreground = Color(0xFFE8E8E8);
   static const Color foregroundDim = Color(0x99E8E8E8);
   static const Color foregroundFaint = Color(0x61E8E8E8);
-  static const Color accent = Color(0xFFFFD54F);
-  static const Color panel = Color(0xE6121212);
-  static const Color panelRaised = Color(0xFF212121);
-  static const Color popupBackground = Color(0xF0212121);
+  static const Color accent = Color(0xFFF5BE58);
+  static const Color panel = Color(0xE6121214);
+  static const Color panelRaised = Color(0xFF202024);
+  static const Color popupBackground = Color(0xF0202024);
   static const Color hudBorder = Color(0x18FFFFFF);
   static const Color trackInactive = Color(0x33FFFFFF);
   static const Color trackBuffer = Color(0x55FFFFFF);
@@ -222,8 +248,8 @@ abstract final class PlayerPaletteDefaults {
 
 /// 播放器影院级调色板。
 ///
-/// 默认深色影院基调（不随浅色主题变白），但仍作为 [ThemeExtension] 注入，
-/// 便于将来按主题变体微调或做"纯黑/护眼"播放主题。
+/// 受 `The Cinema Player Lock Rule` 约束：无论用户处于浅色还是暗色主题，
+/// 播放器 HUD 始终保持暗场基底，仅按主题微调面板色温与高对比强调色。
 @immutable
 class PlayerColors extends ThemeExtension<PlayerColors> {
   const PlayerColors({
@@ -256,24 +282,30 @@ class PlayerColors extends ThemeExtension<PlayerColors> {
   final Color progressBuffer;
   final Color progressActive;
 
-  /// 默认影院深色调色板（沿用历史硬编码值，集中收口）。
-  factory PlayerColors.cinema(ColorScheme cs) {
+  /// 按主题预设构建暗场影院调色板。
+  factory PlayerColors.forPreset(AppThemePreset preset, ColorScheme cs) {
+    final palette = AppThemePalettes.forPreset(preset);
     final semantic = AppColors.dark(cs);
     return PlayerColors(
       foreground: PlayerPaletteDefaults.foreground,
       foregroundDim: PlayerPaletteDefaults.foregroundDim,
       foregroundFaint: PlayerPaletteDefaults.foregroundFaint,
-      accent: PlayerPaletteDefaults.accent,
-      panel: PlayerPaletteDefaults.panel,
-      panelRaised: PlayerPaletteDefaults.panelRaised,
-      hudBackground: PlayerPaletteDefaults.panel,
+      accent: palette.playerAccent,
+      panel: palette.playerPanel,
+      panelRaised: palette.playerPanelRaised,
+      hudBackground: palette.playerPanel,
       hudBorder: PlayerPaletteDefaults.hudBorder,
       scrim: Colors.black.withValues(alpha: 0.55),
       controlScrim: Colors.black.withValues(alpha: 0.40),
       progressTrack: PlayerPaletteDefaults.trackInactive,
       progressBuffer: PlayerPaletteDefaults.trackBuffer,
-      progressActive: semantic.playAction,
+      progressActive: semantic.progressActive,
     );
+  }
+
+  /// 默认影院深色调色板（黑曜金暗场回退）。
+  factory PlayerColors.cinema(ColorScheme cs) {
+    return PlayerColors.forPreset(AppThemePreset.defaultDark, cs);
   }
 
   @override
@@ -333,9 +365,13 @@ class PlayerColors extends ThemeExtension<PlayerColors> {
 /// 便捷取值扩展。
 extension AppColorsX on BuildContext {
   /// 语义色令牌。
-  AppColors get appColors =>
-      Theme.of(this).extension<AppColors>() ??
-      AppColors.dark(Theme.of(this).colorScheme);
+  AppColors get appColors {
+    final theme = Theme.of(this);
+    return theme.extension<AppColors>() ??
+        (theme.brightness == Brightness.light
+            ? AppColors.light(theme.colorScheme)
+            : AppColors.dark(theme.colorScheme));
+  }
 
   /// 播放器调色板。
   PlayerColors get playerColors =>

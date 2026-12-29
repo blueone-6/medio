@@ -14,96 +14,45 @@ Map<String, dynamic> buildEmbyDeviceProfile({bool? android}) {
 List<Map<String, dynamic>> _sharedSubtitleProfiles() => [
       {'Format': 'srt', 'Method': 'External'},
       {'Format': 'ass', 'Method': 'External'},
+      {'Format': 'ssa', 'Method': 'External'},
       {'Format': 'vtt', 'Method': 'External'},
+      {'Format': 'subrip', 'Method': 'Embed'},
+      {'Format': 'srt', 'Method': 'Embed'},
+      {'Format': 'ass', 'Method': 'Embed'},
+      {'Format': 'ssa', 'Method': 'Embed'},
+      {'Format': 'vtt', 'Method': 'Embed'},
+      {'Format': 'mov_text', 'Method': 'Embed'},
+      {'Format': 'pgssub', 'Method': 'Embed'},
+      {'Format': 'dvdsub', 'Method': 'Embed'},
+      {'Format': 'dvbsub', 'Method': 'Embed'},
     ];
 
-Map<String, dynamic> _hlsVideoTranscodeProfile() => {
-      'Container': 'ts',
-      'Type': 'Video',
-      'VideoCodec': 'h264',
-      'AudioCodec': 'aac',
-      'Protocol': 'hls',
-      'EstimateContentLength': false,
-      'EnableMpegtsM2TsMode': false,
-      'TranscodingSeekInfo': 'Auto',
-      'CopyTimestamps': false,
-      'Context': 'Streaming',
-      'MaxAudioChannels': '6',
-      'MinSegments': 2,
-      'BreakOnNonKeyFrames': true,
-    };
-
-Map<String, dynamic> _httpVideoTranscodeProfile() => {
-      'Container': 'mp4',
-      'Type': 'Video',
-      'VideoCodec': 'h264',
-      'AudioCodec': 'aac',
-      'Protocol': 'http',
-      'EstimateContentLength': false,
-      'EnableMpegtsM2TsMode': false,
-      'TranscodingSeekInfo': 'Auto',
-      'CopyTimestamps': false,
-      'Context': 'Streaming',
-      'MaxAudioChannels': '6',
-      'MinSegments': 0,
-      'BreakOnNonKeyFrames': false,
-    };
-
-Map<String, dynamic> _audioTranscodeProfile() => {
-      'Container': 'mp3',
-      'Type': 'Audio',
-      'AudioCodec': 'aac',
-      'Protocol': 'http',
-      'EstimateContentLength': false,
-      'EnableMpegtsM2TsMode': false,
-      'TranscodingSeekInfo': 'Auto',
-      'CopyTimestamps': false,
-      'Context': 'Streaming',
-      'MaxAudioChannels': '2',
-      'MinSegments': 0,
-      'BreakOnNonKeyFrames': false,
-    };
-
 Map<String, dynamic> _androidMpvProfile() {
-  const videoCodecs = 'h264,hevc';
-  // mpv on Android lacks TrueHD/DTS-HD MA decoders — keep to common passthrough codecs.
-  const audioCodecs = 'aac,ac3,eac3,mp3,opus,flac,vorbis,alac';
+  // 完整声明现代客户端直出解码能力（含 FFmpeg 软解扩展的 AC3/EAC3/DTS/TrueHD），
+  // 防止 Emby 误判为不支持 DirectPlay 而触发轻流量 VPS 服务端转码 / Remux。
+  const videoCodecs = 'h264,hevc,vp9,av1,mpeg2video,mpeg4,vc1';
+  const audioCodecs =
+      'aac,ac3,eac3,mp3,opus,flac,vorbis,alac,dts,dca,truehd,mlp,pcm_s16le,pcm_s24le,ac4';
 
   return {
     'Name': 'Media Client Android',
-    'MaxStaticBitrate': 140000000,
-    'MaxStreamingBitrate': 140000000,
+    'MaxStaticBitrate': 999999999,
+    'MaxStreamingBitrate': 999999999,
     'MusicStreamingTranscodingBitrate': 384000,
     'DirectPlayProfiles': [
       {
-        'Container': 'mp4,m4v,mov',
+        'Container': 'mp4,m4v,mov,mkv,ts,mpegts,m2ts,webm,avi',
         'Type': 'Video',
         'VideoCodec': videoCodecs,
         'AudioCodec': audioCodecs,
       },
       {
-        'Container': 'mkv',
-        'Type': 'Video',
-        'VideoCodec': videoCodecs,
-        'AudioCodec': audioCodecs,
-      },
-      {
-        'Container': 'ts,mpegts',
-        'Type': 'Video',
-        'VideoCodec': videoCodecs,
-        'AudioCodec': audioCodecs,
-      },
-      {
-        'Container': 'mp3,aac,flac,ogg,wav',
+        'Container': 'mp3,aac,flac,ogg,wav,m4a',
         'Type': 'Audio',
         'AudioCodec': audioCodecs,
       },
     ],
-    'TranscodingProfiles': [
-      _hlsVideoTranscodeProfile(),
-      _httpVideoTranscodeProfile(),
-      _audioTranscodeProfile(),
-    ],
+    'TranscodingProfiles': [],
     'CodecProfiles': [],
     'ContainerProfiles': [],
     'SubtitleProfiles': _sharedSubtitleProfiles(),
@@ -111,9 +60,9 @@ Map<String, dynamic> _androidMpvProfile() {
 }
 
 Map<String, dynamic> _desktopMpvProfile() {
-  const videoCodecs = 'h264,hevc,vp9,av1';
+  const videoCodecs = 'h264,hevc,vp9,av1,mpeg2video,mpeg4,vc1';
   const audioCodecs =
-      'aac,ac3,eac3,mp3,opus,flac,vorbis,alac,dts,truehd,mlp';
+      'aac,ac3,eac3,mp3,opus,flac,vorbis,alac,dts,dca,truehd,mlp,pcm_s16le,pcm_s24le,ac4';
 
   return {
     'Name': 'Media Client',
@@ -122,22 +71,18 @@ Map<String, dynamic> _desktopMpvProfile() {
     'MusicStreamingTranscodingBitrate': 192000,
     'DirectPlayProfiles': [
       {
-        'Container': 'mp4,m4v,mov,mkv,ts,mpegts,webm',
+        'Container': 'mp4,m4v,mov,mkv,ts,mpegts,m2ts,webm,avi',
         'Type': 'Video',
         'VideoCodec': videoCodecs,
         'AudioCodec': audioCodecs,
       },
       {
-        'Container': 'mp3,aac,flac,ogg,wav',
+        'Container': 'mp3,aac,flac,ogg,wav,m4a',
         'Type': 'Audio',
         'AudioCodec': audioCodecs,
       },
     ],
-    'TranscodingProfiles': [
-      _hlsVideoTranscodeProfile(),
-      _httpVideoTranscodeProfile(),
-      _audioTranscodeProfile(),
-    ],
+    'TranscodingProfiles': [],
     'CodecProfiles': [],
     'ContainerProfiles': [],
     'SubtitleProfiles': _sharedSubtitleProfiles(),

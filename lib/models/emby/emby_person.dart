@@ -21,6 +21,12 @@ class EmbyPerson {
 
   bool get isActor => type == null || type == 'Actor' || type!.toLowerCase().contains('actor');
 
+  bool get isDirector =>
+      type != null && (type == 'Director' || type!.toLowerCase().contains('director'));
+
+  bool get isWriter =>
+      type != null && (type == 'Writer' || type!.toLowerCase().contains('writer'));
+
   factory EmbyPerson.fromJson(Map<String, dynamic> json) {
     return EmbyPerson(
       id: json['Id']?.toString() ?? json['id']?.toString() ?? '',

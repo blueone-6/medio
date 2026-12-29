@@ -14,7 +14,10 @@ const _channel = MethodChannel('media_client/device');
 Future<void> detectAndroidTv() async {
   if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
   try {
-    final isTv = await _channel.invokeMethod<bool>('isAndroidTv') ?? false;
+    final isTv = await _channel
+            .invokeMethod<bool>('isAndroidTv')
+            .timeout(const Duration(seconds: 2)) ??
+        false;
     setAndroidTvDetected(isTv);
     AppLog.instance.i('tv_detection', 'isAndroidTv=$isTv');
   } catch (e) {

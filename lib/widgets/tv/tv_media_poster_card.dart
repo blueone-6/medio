@@ -31,7 +31,6 @@ class TvMediaPosterCard extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final cs = Theme.of(context).colorScheme;
     final showRecent = item.isRecentlyAdded(
       Duration(days: ref.watch(settingsServiceProvider).recentAddedWindowDays),
     );
@@ -70,23 +69,11 @@ class TvMediaPosterCard extends ConsumerWidget {
                   memCacheWidth: memCacheW,
                   memCacheHeight: memCacheH,
                 ),
-                DecoratedBox(
-                  decoration:
-                      homeMediaBackdropScrim(HomeMediaScrimShape.poster),
-                ),
-                ColoredBox(
-                  color: Colors.black.withValues(
-                    alpha: HomeGlassTokens.mediaUniformDarken(
-                      cs,
-                      HomeLayout.pcRecommendUniformDarken,
-                    ),
+                if (showTitleOverlay)
+                  DecoratedBox(
+                    decoration:
+                        homeMediaBackdropScrim(HomeMediaScrimShape.poster),
                   ),
-                ),
-                Positioned(
-                  top: HomeLayout.pcRecommendBadgeInset,
-                  left: HomeLayout.pcRecommendBadgeInset,
-                  child: HomeMediaTypeBadge(label: item.mediaTypeLabel),
-                ),
                 if (showRecent)
                   const Positioned(
                     top: HomeLayout.pcRecommendBadgeInset,

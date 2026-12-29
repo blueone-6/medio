@@ -4,10 +4,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../core/api/provider_retry.dart';
 import '../core/layout/platform_layout.dart';
 import '../core/logging/perf.dart';
 import '../core/shortcuts/app_shortcuts.dart';
-import '../core/theme/app_spacing.dart';
+import '../integrations/mp_facade.dart';
 import '../models/emby/emby_library.dart';
 import '../models/emby/emby_media_item.dart';
 import '../providers/emby_provider.dart';
@@ -19,14 +20,12 @@ import '../utils/user_facing_error.dart';
 import '../widgets/empty_state_view.dart';
 import '../widgets/error_view.dart';
 import '../widgets/library/library_root_picker.dart';
+import '../widgets/library/media_browse_view.dart';
 import '../widgets/home/continue_watching_pc_section.dart';
 import '../widgets/home/continue_watching_section.dart';
 import '../widgets/home/home_layout.dart';
-import '../widgets/home/home_pc_search_header.dart';
 import '../widgets/home/home_pc_sidebar.dart';
-import '../widgets/home/home_search_bar.dart';
-import '../widgets/home/recommendation_section.dart';
-import '../widgets/library/media_browse_view.dart';
+import '../widgets/home/latest_updates_section.dart';
 import '../widgets/loading_indicator.dart';
 import 'home_android_shell.dart';
 import 'library_screen.dart';
@@ -50,13 +49,15 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   static const _maxAutoRetryAttempts = 8;
   bool _appStartupPerfFinished = false;
   bool _isRefreshing = false;
+  late final ValueNotifier<bool> _titlesSearchOpen;
 
-  /// 桌面「影视」/媒体库页内嵌分页网格的刷新信号。
+  /// 桌面「影视」页内嵌分页网格的刷新信号。
   int _browseRefreshToken = 0;
 
   @override
   void initState() {
     super.initState();
+    _titlesSearchOpen = ValueNotifier<bool>(false);
     _autoRefreshTimer =
         Timer.periodic(const Duration(minutes: 10), (_) => _onAutoRefresh());
     // Auto-retry library loading when the server is temporarily unreachable
@@ -65,7 +66,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     // the user manually retries.
     ref.listenManual(embyLibrariesProvider, (prev, next) {
       if (next.hasError && !next.isLoading) {
-        _scheduleAutoRetry();
+        final err = next.error;
+        if (err != null && isNonRetryableProviderError(err)) {
+          _cancelAutoRetry();
+        } else {
+          _scheduleAutoRetry();
+        }
       } else if (next.hasValue) {
         _cancelAutoRetry();
       }
@@ -73,6 +79,26 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     _restoreLibrarySelection();
     WidgetsBinding.instance
         .addPostFrameCallback((_) => _finishAppStartupPerf());
+  }
+
+  // 记住上次选中的媒体库：分类库拆分后（国漫/日番/欧美剧…）重启回到第一个库体验很差
+  static const _kDesktopAllLibraryKey = 'home.desktopAllLibraryId';
+
+  void _restoreLibrarySelection() {
+    try {
+      final ls = ref.read(localStorageProvider);
+      _desktopAllLibraryId = ls.getString(_kDesktopAllLibraryKey);
+    } catch (_) {
+      // 存储不可用时忽略，回退到默认库
+    }
+  }
+
+  void _persistLibraryId(String key, String libraryId) {
+    try {
+      ref.read(localStorageProvider).setString(key, libraryId);
+    } catch (_) {
+      // 忽略写失败
+    }
   }
 
   void _scheduleAutoRetry() {
@@ -108,13 +134,19 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   void dispose() {
     _autoRefreshTimer?.cancel();
     _autoRetryTimer?.cancel();
+    _titlesSearchOpen.dispose();
     super.dispose();
   }
 
   void _onAutoRefresh() {
+    final settings = ref.read(settingsServiceProvider);
+    final hasEmbyCred = (settings.embyAccessToken?.isNotEmpty ?? false) ||
+        (settings.embyApiKey?.isNotEmpty ?? false);
+    if (!hasEmbyCred) return;
     ref.invalidate(embyResumeProvider);
     ref.invalidate(embyLatestProvider);
     ref.invalidate(homeRecommendationProvider);
+    MpFacade.instance.refreshNotifications(ref);
   }
 
   Future<void> _onPullRefresh() async {
@@ -122,6 +154,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     if (_isRefreshing) return;
     if (mounted) setState(() => _isRefreshing = true);
     try {
+      MpFacade.instance.refreshNotifications(ref, force: true);
       ref.invalidate(embyLibrariesProvider);
       ref.invalidate(embyResumeProvider);
       ref.invalidate(embyLatestProvider);
@@ -131,16 +164,19 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       ref.invalidate(embySeasonsProvider);
       ref.invalidate(embyEpisodesProvider);
       ref.invalidate(embyNextUpForSeriesProvider);
+      ref.invalidate(embySeriesWatchStateProvider);
       ref.invalidate(embyItemPeopleProvider);
       ref.invalidate(embySimilarItemsProvider);
       final libs = await ref.read(embyLibrariesProvider.future);
+      if (!mounted) return;
       if (_desktopNav == HomePcNavItem.home) {
         await Future.wait([
           ref.read(embyResumeProvider.future),
           ref.read(homeRecommendationProvider.future),
         ]);
       } else if (_desktopNav == HomePcNavItem.titles && libs.isNotEmpty) {
-        // 影视页自行分页：递增 token 让内嵌分页网格重拉第一页。
+        // 影视页自行分页：递增 token 让内嵌分页网格重拉第一页，
+        // 而不是 invalidate 一个已被分页取代的 provider。
         if (mounted) setState(() => _browseRefreshToken++);
       } else if (libs.isNotEmpty) {
         final scope = _desktopLibraryScope(libs);
@@ -172,7 +208,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           action: info.suggestsSettings
               ? SnackBarAction(
                   label: '去设置',
-                  onPressed: _openDesktopSettings,
+                  onPressed: () {
+                    if (!mounted) return;
+                    if (context.isDesktopUi) {
+                      _openDesktopSettings();
+                    } else {
+                      context.push('/settings/servers');
+                    }
+                  },
                 )
               : SnackBarAction(
                   label: '重试',
@@ -195,10 +238,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   }) {
     final libs = libraries.value;
 
-    // 首页和设置页不依赖 libraries 数据：即使媒体库加载失败也直接渲染，
-    // 确保用户始终能进入设置修改服务器配置，不会被困在错误界面。
+    // 首页、发现、订阅、设置页与通知中心不依赖 Emby libraries 数据：
+    // 即使媒体库加载失败也直接渲染，确保用户始终能访问设置与 MoviePilot 功能。
     if (_desktopNav == HomePcNavItem.home ||
-        _desktopNav == HomePcNavItem.settings) {
+        _desktopNav == HomePcNavItem.photos ||
+        _desktopNav == HomePcNavItem.discover ||
+        _desktopNav == HomePcNavItem.subscriptions ||
+        _desktopNav == HomePcNavItem.settings ||
+        _desktopNav == HomePcNavItem.notifications) {
       final resume = resumeAsync.value ?? const <EmbyMediaItem>[];
       return _buildDesktopMainPane(
         context,
@@ -218,7 +265,25 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       );
     }
     if (libraries.isLoading && libs == null) {
-      return const LoadingIndicator.homeFeed();
+      // 首页和设置页不依赖 libraries，直接渲染以避免骨架屏跳变。
+      final resume = resumeAsync.value ?? const <EmbyMediaItem>[];
+      switch (_desktopNav) {
+        case HomePcNavItem.home:
+          return _buildDesktopHomeMain(context, emby, resume, resumeAsync);
+        case HomePcNavItem.photos:
+          return _buildDesktopPhotosPane();
+        case HomePcNavItem.discover:
+          return _buildDesktopDiscoverPane();
+        case HomePcNavItem.subscriptions:
+          return _buildDesktopSubscriptionsPane();
+        case HomePcNavItem.notifications:
+          return _buildDesktopNotificationsPane();
+        case HomePcNavItem.settings:
+          return _buildDesktopSettingsPane();
+        case HomePcNavItem.titles:
+        case HomePcNavItem.library:
+          return const LoadingIndicator.homeFeed();
+      }
     }
 
     final resume = resumeAsync.value ?? const <EmbyMediaItem>[];
@@ -231,51 +296,52 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     );
   }
 
-  List<Widget> _homeContentSlivers({
-    required BuildContext context,
-    required EmbyService emby,
-    required List<EmbyMediaItem> resumeItems,
-    bool compactContinue = false,
-    bool horizontalRecommend = false,
-    int? recommendColumns,
-    bool resumeLoading = false,
-  }) {
-    return [
-      const SliverToBoxAdapter(child: HomeSearchBar()),
-      SliverToBoxAdapter(
-        child: ContinueWatchingSection(
-          items: resumeItems,
-          emby: emby,
-          compact: compactContinue,
-          onViewAll: () => context.push('/recent-play'),
-          isLoading: resumeLoading,
-        ),
-      ),
-      const SliverToBoxAdapter(
-          child: SizedBox(height: HomeLayout.sectionHeaderGap)),
-      SliverToBoxAdapter(
-        child: RecommendationSection(
-          emby: emby,
-          horizontal: horizontalRecommend,
-          crossAxisCount: recommendColumns,
-        ),
-      ),
-      const SliverPadding(padding: EdgeInsets.only(bottom: AppSpacing.xxxl)),
-    ];
-  }
-
   Widget _buildMobileHomeTab(
-      BuildContext context, EmbyService emby, List<EmbyMediaItem> resume,
-      {bool isLoading = false}) {
+    BuildContext context,
+    EmbyService emby,
+    AsyncValue<List<EmbyMediaItem>> resumeAsync,
+  ) {
+    final resume = resumeAsync.value ?? const <EmbyMediaItem>[];
+    final resumeLoading = resumeAsync.value == null && resumeAsync.isLoading;
+    final resumeError = resumeAsync.value == null && resumeAsync.hasError
+        ? resumeAsync.error
+        : null;
+
     return RefreshIndicator(
       onRefresh: _onPullRefresh,
       child: CustomScrollView(
         physics: const AlwaysScrollableScrollPhysics(),
-        slivers: _homeContentSlivers(
-            context: context,
-            emby: emby,
-            resumeItems: resume,
-            resumeLoading: isLoading),
+        slivers: [
+          SliverToBoxAdapter(
+            child: resumeError != null
+                ? Padding(
+                    padding: EdgeInsets.fromLTRB(
+                      HomeLayout.horizontalMargin,
+                      MediaQuery.paddingOf(context).top + 64,
+                      HomeLayout.horizontalMargin,
+                      0,
+                    ),
+                    child: ErrorView.forHomeSection(
+                      error: resumeError,
+                      section: HomeLoadSection.resume,
+                      onRetry: () => ref.invalidate(embyResumeProvider),
+                      onOpenSettings: () => context.push('/settings/servers'),
+                      compact: true,
+                    ),
+                  )
+                : ContinueWatchingSection(
+                    items: resume,
+                    emby: emby,
+                    isLoading: resumeLoading,
+                  ),
+          ),
+          const SliverToBoxAdapter(
+            child: LatestUpdatesSection(paddingTop: 18),
+          ),
+          const SliverPadding(
+            padding: EdgeInsets.only(bottom: 104),
+          ),
+        ],
       ),
     );
   }
@@ -292,28 +358,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     }
   }
 
-  // 记住上次选中的媒体库：分类库拆分后（国漫/日番/欧美剧…）重启回到第一个库体验很差
-  static const _kDesktopAllLibraryKey = 'home.desktopAllLibraryId';
-
-  void _restoreLibrarySelection() {
-    try {
-      final ls = ref.read(localStorageProvider);
-      _desktopAllLibraryId = ls.getString(_kDesktopAllLibraryKey);
-    } catch (_) {
-      // 存储不可用时忽略，回退到默认库
-    }
-  }
-
-  void _persistLibraryId(String key, String libraryId) {
-    try {
-      ref.read(localStorageProvider).setString(key, libraryId);
-    } catch (_) {
-      // 忽略写失败
-    }
-  }
-
   Widget _buildAndroidMediaTab(BuildContext context) {
-    return const MediaBrowseView();
+    return MediaBrowseView(
+      allTypes: true,
+      searchOpenNotifier: _titlesSearchOpen,
+    );
   }
 
   void _onLibraryBack() {
@@ -344,6 +393,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         );
       case HomePcNavItem.home:
       case HomePcNavItem.titles:
+      case HomePcNavItem.photos:
+      case HomePcNavItem.discover:
+      case HomePcNavItem.subscriptions:
+      case HomePcNavItem.notifications:
       case HomePcNavItem.settings:
         return buildLibraryScope(
           libraries: libraries,
@@ -352,6 +405,38 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           includeAll: true,
         );
     }
+  }
+
+  Widget _buildDesktopPhotosPane() {
+    final pane = MpFacade.instance.buildPhotosPane(
+          maxContentWidth: HomeLayout.pcContentMaxWidth,
+        ) ??
+        const SizedBox.shrink();
+    return pane;
+  }
+
+  Widget _buildDesktopDiscoverPane() {
+    final pane = MpFacade.instance.buildDiscoverPane(
+          maxContentWidth: HomeLayout.pcContentMaxWidth,
+        ) ??
+        const SizedBox.shrink();
+    return pane;
+  }
+
+  Widget _buildDesktopSubscriptionsPane() {
+    final pane = MpFacade.instance.buildSubscriptionsPane(
+          maxContentWidth: HomeLayout.pcContentMaxWidth,
+        ) ??
+        const SizedBox.shrink();
+    return pane;
+  }
+
+  Widget _buildDesktopNotificationsPane() {
+    final pane = MpFacade.instance.buildNotificationsPane(
+          maxContentWidth: HomeLayout.pcContentMaxWidth,
+        ) ??
+        const SizedBox.shrink();
+    return pane;
   }
 
   Widget _buildDesktopSettingsPane() {
@@ -393,11 +478,22 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     switch (_desktopNav) {
       case HomePcNavItem.home:
         return _buildDesktopHomeMain(context, emby, resume, resumeAsync);
+      case HomePcNavItem.photos:
+        return _buildDesktopPhotosPane();
+      case HomePcNavItem.discover:
+        return _buildDesktopDiscoverPane();
+      case HomePcNavItem.subscriptions:
+        return _buildDesktopSubscriptionsPane();
+      case HomePcNavItem.notifications:
+        return _buildDesktopNotificationsPane();
       case HomePcNavItem.settings:
         return _buildDesktopSettingsPane();
       case HomePcNavItem.titles:
         return _buildDesktopFillPane(
-          child: const MediaBrowseView(),
+          child: MediaBrowseView(
+            allTypes: true,
+            refreshToken: _browseRefreshToken,
+          ),
         );
       case HomePcNavItem.library:
         final scope = _desktopLibraryScope(libraries);
@@ -417,66 +513,42 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     List<EmbyMediaItem> resume,
     AsyncValue<List<EmbyMediaItem>> resumeAsync,
   ) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        HomePcSearchHeader(onTap: () => context.push('/search')),
-        Expanded(
-          child: RefreshIndicator(
-            onRefresh: _onPullRefresh,
-            child: CustomScrollView(
-              physics: const AlwaysScrollableScrollPhysics(),
-              slivers: [
-                SliverToBoxAdapter(
-                  child: Align(
-                    alignment: Alignment.topCenter,
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(
-                          maxWidth: HomeLayout.pcContentMaxWidth),
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(
-                          HomeLayout.horizontalMargin,
-                          HomeLayout.pcSectionGap,
-                          HomeLayout.horizontalMargin,
-                          HomeLayout.pcSectionGap,
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            ContinueWatchingPcSection(
-                              items: resume,
-                              emby: emby,
-                              onViewAll: () => context.push('/recent-play'),
-                              isLoading: resumeAsync.isLoading &&
-                                  resumeAsync.value == null,
-                              loadError: resumeAsync.hasError &&
-                                      resumeAsync.value == null
-                                  ? resumeAsync.error
-                                  : null,
-                              onRetry: () => ref.invalidate(embyResumeProvider),
-                              onOpenSettings: _openDesktopSettings,
-                            ),
-                            const SizedBox(height: HomeLayout.pcSectionGap),
-                            RecommendationSection(
-                              emby: emby,
-                              crossAxisCount: HomeLayout.pcRecommendColumns,
-                              filterStyle: HomeRecommendFilterStyle.pill,
-                              wrapInPadding: false,
-                              usePcSectionTitle: true,
-                              onOpenSettings: _openDesktopSettings,
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-                const SliverPadding(padding: EdgeInsets.only(bottom: 32)),
-              ],
+    return RefreshIndicator(
+      onRefresh: _onPullRefresh,
+      child: CustomScrollView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        slivers: [
+          // 方案 A：全幅无边框影院舞台（顶/右全出血，自带右上角悬浮磨砂搜索与刷新）
+          SliverToBoxAdapter(
+            child: ContinueWatchingPcSection(
+              items: resume,
+              emby: emby,
+              onViewAll: () => context.push('/recent-play'),
+              isLoading: resumeAsync.isLoading && resumeAsync.value == null,
+              loadError: resumeAsync.hasError && resumeAsync.value == null
+                  ? resumeAsync.error
+                  : null,
+              onRetry: () => ref.invalidate(embyResumeProvider),
+              onOpenSettings: _openDesktopSettings,
+              onSearchTap: () => context.push('/search'),
+              onRefresh: _onPullRefresh,
+              isRefreshing: _isRefreshing,
             ),
           ),
-        ),
-      ],
+          // 紧随主舞台底部羽化融接的 5 列纯净「最近更新」
+          const SliverToBoxAdapter(
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(36, 4, 32, 40),
+              child: LatestUpdatesSection(
+                columns: HomeLayout.pcRecommendColumns,
+                pcStyle: true,
+                horizontalPadding: 0,
+                paddingTop: 0,
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -505,6 +577,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     }
 
     final showLibraryBack = _libraryBrowseStack.isNotEmpty;
+    final cs = Theme.of(context).colorScheme;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -517,24 +590,44 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             child: Padding(
               padding: const EdgeInsets.fromLTRB(
                 HomeLayout.horizontalMargin,
-                12,
+                16,
                 HomeLayout.horizontalMargin,
-                0,
+                4,
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  if (showLibraryBack)
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: _LibraryBackButton(onPressed: _onLibraryBack),
-                    ),
-                  LibraryRootPicker(
-                    libraries: libraries,
-                    selectedId: scope.selectedId,
-                    onSelected: _onDesktopLibrarySelected,
-                    padding: EdgeInsets.only(top: showLibraryBack ? 8 : 0),
+                  Row(
+                    children: [
+                      if (showLibraryBack) ...[
+                        _LibraryBackButton(onPressed: _onLibraryBack),
+                        const SizedBox(width: 10),
+                      ],
+                      Expanded(
+                        child: Text(
+                          showLibraryBack
+                              ? _libraryBrowseStack.last.name
+                              : '媒体库',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context)
+                              .textTheme
+                              .headlineSmall
+                              ?.copyWith(
+                                fontWeight: FontWeight.w700,
+                                color: cs.onSurface,
+                              ),
+                        ),
+                      ),
+                    ],
                   ),
+                  if (!showLibraryBack)
+                    LibraryRootPicker(
+                      libraries: libraries,
+                      selectedId: scope.selectedId,
+                      onSelected: _onDesktopLibrarySelected,
+                      padding: const EdgeInsets.only(top: 12),
+                    ),
                 ],
               ),
             ),
@@ -562,16 +655,19 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     EmbyService emby,
   ) {
     final resume = resumeAsync.value;
-    final resumeError = resumeAsync.hasError ? resumeAsync.error : null;
+    final resumeError =
+        resume == null && resumeAsync.hasError ? resumeAsync.error : null;
     final resumeLoading = resume == null && resumeAsync.isLoading;
+    final libs = libraries.value;
 
     // 始终使用 TvHomeShell（含侧边栏设置入口），不再用 TvScreenShell 替换
     // 整个屏幕。resume 加载失败时在首页 tab 内展示错误 + 去设置按钮，
     // 用户仍可通过侧边栏进入设置修改服务器配置。
     return TvHomeShell(
-      libraries: libraries.value ?? const [],
-      librariesLoading: libraries.isLoading,
-      librariesError: libraries.hasError ? libraries.error : null,
+      libraries: libs ?? const [],
+      librariesLoading: libs == null && libraries.isLoading,
+      librariesError:
+          libs == null && libraries.hasError ? libraries.error : null,
       resume: resume ?? const [],
       resumeError: resumeError,
       resumeLoading: resumeLoading,
@@ -595,26 +691,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     if (isAndroidMobileUi && !context.isTvUi) {
       // 首页不依赖 libraries，直接渲染以避免骨架屏跳变。
       final libs = libraries.value;
-      final resume = resumeAsync.value;
 
-      // 不再用全屏错误替换整个 Shell：保留底部导航栏，让用户始终能
-      // 切换到「更多」抽屉进入设置。媒体库加载失败时在 libraryTab 内
-      // 展示错误，首页仍可正常使用（续播内容或续播错误）。
+      // 首页始终渲染 Shell：最近播放/最近更新各自处理加载与错误，
+      // 任何一个区块失败都不会把整页替换成错误视图。
       return HomeAndroidShell(
-        hideHomeAppBar: true,
-        homeTab: resumeAsync.hasError && resume == null
-            ? ErrorView.forHomeSection(
-                error: resumeAsync.error!,
-                section: HomeLoadSection.resume,
-                onRetry: () => ref.invalidate(embyResumeProvider),
-                onOpenSettings: () => context.push('/settings/servers'),
-              )
-            : _buildMobileHomeTab(
-                context,
-                emby,
-                resume ?? const <EmbyMediaItem>[],
-                isLoading: resume == null && resumeAsync.isLoading,
-              ),
+        titlesSearchOpen: _titlesSearchOpen,
+        homeTab: _buildMobileHomeTab(context, emby, resumeAsync),
         titlesTab: libraries.hasError && libs == null
             ? ErrorView.forHomeSection(
                 error: libraries.error!,
@@ -626,9 +708,18 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       );
     }
 
+    final settings = ref.watch(settingsServiceProvider);
+    final canPhotos = MpFacade.instance.canAccessPhotos(settings);
+    final canDiscover = MpFacade.instance.canAccessDiscover(settings);
+    final canSubscriptions = MpFacade.instance.canAccessSubscriptions(settings);
+    final canNotifications = canDiscover || canSubscriptions;
+
     return AppShortcuts(
       onSearch: () => context.push('/search'),
       onSettings: () => _selectDesktopNav(HomePcNavItem.settings),
+      onDiscover: canDiscover
+          ? () => _selectDesktopNav(HomePcNavItem.discover)
+          : null,
       onRefresh: _onPullRefresh,
       child: Scaffold(
         body: Row(
@@ -636,9 +727,26 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           children: [
             HomePcSidebar(
               selected: _desktopNav,
+              headerAccessory: MpFacade.instance.buildFamilyMemberHeaderChip(
+                context,
+              ),
               onHome: () => _selectDesktopNav(HomePcNavItem.home),
               onTitles: () => _selectDesktopNav(HomePcNavItem.titles),
+              onPhotos:
+                  canPhotos ? () => _selectDesktopNav(HomePcNavItem.photos) : null,
+              onDiscover: canDiscover
+                  ? () => _selectDesktopNav(HomePcNavItem.discover)
+                  : null,
               onLibrary: () => _selectDesktopNav(HomePcNavItem.library),
+              onSubscriptions: canSubscriptions
+                  ? () => _selectDesktopNav(HomePcNavItem.subscriptions)
+                  : null,
+              onNotifications: canNotifications
+                  ? () => _selectDesktopNav(HomePcNavItem.notifications)
+                  : null,
+              notificationsBadge: canNotifications
+                  ? MpFacade.instance.buildNotificationBadge()
+                  : null,
               onSettings: () => _selectDesktopNav(HomePcNavItem.settings),
             ),
             Expanded(
@@ -658,7 +766,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     right: 0,
                     child: IgnorePointer(
                       child: AnimatedOpacity(
-                        duration: const Duration(milliseconds: 160),
+                        duration: MediaQuery.disableAnimationsOf(context)
+                            ? Duration.zero
+                            : const Duration(milliseconds: 160),
                         opacity: _isRefreshing ? 1 : 0,
                         child: const LinearProgressIndicator(minHeight: 2),
                       ),

@@ -1,4 +1,5 @@
 import '../../utils/emby_item_type.dart';
+import 'emby_chapter.dart';
 import 'emby_person.dart';
 
 /// Subset of Emby `BaseItemDto` used in lists and detail.
@@ -25,11 +26,14 @@ class EmbyMediaItem {
     this.seasonId,
     this.userDataPlayedPercentage,
     this.userDataPlayed,
+    this.userDataIsFavorite = false,
     this.userDataPlaybackPositionTicks,
     this.productionLocations,
     this.communityRating,
     this.lastPlayedDate,
     this.dateCreated,
+    this.premiereDate,
+    this.providerIds,
     this.hasRecentlyAddedEpisode = false,
     this.people,
     this.genres,
@@ -39,6 +43,7 @@ class EmbyMediaItem {
     this.isAtmos = false,
     this.videoHeight,
     this.videoWidth,
+    this.chapters,
   });
 
   final String id;
@@ -68,6 +73,7 @@ class EmbyMediaItem {
   final String? seasonId;
   final double? userDataPlayedPercentage;
   final bool? userDataPlayed;
+  final bool userDataIsFavorite;
   final int? userDataPlaybackPositionTicks;
   final List<String>? productionLocations;
   final double? communityRating;
@@ -75,6 +81,12 @@ class EmbyMediaItem {
 
   /// Emby [DateCreated] - 入库时间，用于「最近入库」推荐排序与角标。
   final DateTime? dateCreated;
+
+  /// Emby [PremiereDate] - 首映日/演员出生日期。
+  final DateTime? premiereDate;
+
+  /// Emby [ProviderIds] - 外部 ID 映射（如 `Tmdb`, `Imdb`）。
+  final Map<String, String>? providerIds;
 
   /// 该剧集是否有新分集在「最近入库」窗口内入库（Episode → Series 归约时设置）。
   final bool hasRecentlyAddedEpisode;
@@ -99,6 +111,9 @@ class EmbyMediaItem {
   /// 主视频流高度/宽度（像素）；列表项也可能仅在根字段提供。
   final int? videoHeight;
   final int? videoWidth;
+
+  /// Emby 章节与片头/片尾标记列表（按起始时间升序）。
+  final List<EmbyChapter>? chapters;
 
   /// 2160p 及以上视为 4K。
   bool get isUhd4k {
@@ -401,6 +416,8 @@ class EmbyMediaItem {
         const ['PlayedPercentage', 'playedPercentage'],
       ),
       userDataPlayed: userData?['Played'] as bool? ?? userData?['played'] as bool?,
+      userDataIsFavorite:
+          userData?['IsFavorite'] == true || userData?['isFavorite'] == true,
       userDataPlaybackPositionTicks: _userDataInt(
         userData,
         const ['PlaybackPositionTicks', 'playbackPositionTicks'],
@@ -410,6 +427,8 @@ class EmbyMediaItem {
       lastPlayedDate:
           lastPlayedRaw != null ? DateTime.tryParse(lastPlayedRaw) : null,
       dateCreated: _parseDateField(json['DateCreated']),
+      premiereDate: _parseDateField(json['PremiereDate']),
+      providerIds: _parseProviderIds(json['ProviderIds']),
       people: _parsePeople(json['People']),
       genres: _parseStringList(json['Genres']),
       videoCodec: streamInfo.videoCodec,
@@ -418,7 +437,42 @@ class EmbyMediaItem {
       isAtmos: streamInfo.isAtmos,
       videoHeight: streamInfo.videoHeight,
       videoWidth: streamInfo.videoWidth,
+      chapters: _parseChapters(json['Chapters'] ?? json['chapters']),
     );
+  }
+
+  static Map<String, String>? _parseProviderIds(dynamic raw) {
+    if (raw is! Map || raw.isEmpty) return null;
+    final out = <String, String>{};
+    for (final entry in raw.entries) {
+      final k = entry.key.toString().trim();
+      final v = entry.value?.toString().trim() ?? '';
+      if (k.isNotEmpty && v.isNotEmpty) {
+        out[k] = v;
+      }
+    }
+    return out.isEmpty ? null : out;
+  }
+
+  static List<EmbyChapter>? _parseChapters(dynamic raw) {
+    if (raw is! List || raw.isEmpty) return null;
+    final list = <EmbyChapter>[];
+    for (var i = 0; i < raw.length; i++) {
+      final entry = raw[i];
+      if (entry is Map) {
+        list.add(
+          EmbyChapter.fromJson(
+            Map<String, dynamic>.from(
+              entry.map((k, v) => MapEntry(k.toString(), v)),
+            ),
+            index: i,
+          ),
+        );
+      }
+    }
+    if (list.isEmpty) return null;
+    list.sort((a, b) => a.startPositionTicks.compareTo(b.startPositionTicks));
+    return list;
   }
 
   static DateTime? _parseDateField(dynamic raw) {
@@ -534,16 +588,25 @@ extension EmbyMediaItemDisplayTitles on EmbyMediaItem {
     ];
     if (parts.isNotEmpty) return parts.join(' · ');
     if (includeTypeFallback && type == 'Episode' && (seriesName == null || seriesName!.trim().isEmpty)) {
-      return type;
+      return '剧集';
     }
     return null;
   }
 
   /// 搜索列表等用的副标题：类型 + 年份 + 评分。
   String mediaListSecondaryLine() {
+    final typeLabel = switch (type) {
+      'Movie' => '电影',
+      'Series' => '剧集',
+      'Season' => '季',
+      'Episode' => '单集',
+      'BoxSet' => '合集',
+      'Video' => '视频',
+      _ => '媒体',
+    };
     final meta = mediaCardMetaSubtitle() ?? '';
-    if (meta.isEmpty) return type;
-    return '$type · $meta';
+    if (meta.isEmpty) return typeLabel;
+    return '$typeLabel · $meta';
   }
 
   /// 「第156集.本集标题」；无集号时仅本集标题。

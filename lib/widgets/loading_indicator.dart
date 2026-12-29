@@ -10,8 +10,12 @@ enum _LoadingMode { spinner, posterGrid, posterRow, list, homeFeed }
 
 /// Loading placeholder — spinner for full-page waits, skeletons for content layouts.
 class LoadingIndicator extends StatelessWidget {
-  const LoadingIndicator({super.key, this.message})
-      : _mode = _LoadingMode.spinner,
+  const LoadingIndicator({
+    super.key,
+    this.message,
+    this.foregroundColor,
+    this.indicatorColor,
+  })  : _mode = _LoadingMode.spinner,
         homeRecommendStyle = false,
         pcRecommendStyle = false,
         crossAxisCount = null,
@@ -36,6 +40,8 @@ class LoadingIndicator extends StatelessWidget {
     this.placeholderCount = 12,
   })  : _mode = _LoadingMode.posterGrid,
         message = null,
+        foregroundColor = null,
+        indicatorColor = null,
         posterRowHeight = 220,
         posterRowItemWidth = 120,
         posterRowItemCount = 6,
@@ -50,6 +56,8 @@ class LoadingIndicator extends StatelessWidget {
     this.showPosterTitle = true,
   })  : _mode = _LoadingMode.posterRow,
         message = null,
+        foregroundColor = null,
+        indicatorColor = null,
         homeRecommendStyle = false,
         pcRecommendStyle = false,
         crossAxisCount = null,
@@ -62,6 +70,8 @@ class LoadingIndicator extends StatelessWidget {
   const LoadingIndicator.list({super.key, this.listItemCount = 8})
       : _mode = _LoadingMode.list,
         message = null,
+        foregroundColor = null,
+        indicatorColor = null,
         homeRecommendStyle = false,
         pcRecommendStyle = false,
         crossAxisCount = null,
@@ -77,6 +87,8 @@ class LoadingIndicator extends StatelessWidget {
   const LoadingIndicator.homeFeed({super.key})
       : _mode = _LoadingMode.homeFeed,
         message = null,
+        foregroundColor = null,
+        indicatorColor = null,
         homeRecommendStyle = false,
         pcRecommendStyle = false,
         crossAxisCount = null,
@@ -91,6 +103,8 @@ class LoadingIndicator extends StatelessWidget {
         listItemCount = 8;
 
   final String? message;
+  final Color? foregroundColor;
+  final Color? indicatorColor;
   final _LoadingMode _mode;
   final bool homeRecommendStyle;
   final bool pcRecommendStyle;
@@ -108,7 +122,11 @@ class LoadingIndicator extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return switch (_mode) {
-      _LoadingMode.spinner => _Spinner(message: message),
+      _LoadingMode.spinner => _Spinner(
+          message: message,
+          foregroundColor: foregroundColor,
+          indicatorColor: indicatorColor,
+        ),
       _LoadingMode.posterGrid => MediaGridSkeleton(
           homeRecommendStyle: homeRecommendStyle,
           pcRecommendStyle: pcRecommendStyle,
@@ -144,9 +162,15 @@ class LoadingIndicator extends StatelessWidget {
 }
 
 class _Spinner extends StatelessWidget {
-  const _Spinner({this.message});
+  const _Spinner({
+    this.message,
+    this.foregroundColor,
+    this.indicatorColor,
+  });
 
   final String? message;
+  final Color? foregroundColor;
+  final Color? indicatorColor;
 
   @override
   Widget build(BuildContext context) {
@@ -154,10 +178,20 @@ class _Spinner extends StatelessWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const CircularProgressIndicator(),
+          CircularProgressIndicator(color: indicatorColor),
           if (message != null) ...[
             const SizedBox(height: AppSpacing.md),
-            Text(message!, textAlign: TextAlign.center),
+            Text(
+              message!,
+              textAlign: TextAlign.center,
+              style: foregroundColor != null
+                  ? TextStyle(
+                      color: foregroundColor,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w500,
+                    )
+                  : null,
+            ),
           ],
         ],
       ),

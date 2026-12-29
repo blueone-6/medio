@@ -5,43 +5,23 @@ import 'app_colors.dart';
 import 'app_elevation.dart';
 import 'app_fonts.dart';
 import 'app_motion.dart';
-import 'app_neutral_scheme.dart';
 import 'app_radius.dart';
 import 'app_text.dart';
 import 'app_theme_variant.dart';
 
 export 'app_theme_variant.dart';
 
-/// 生成 [ThemeData]，根据 [variant] 和 [brightness] 构建。
+/// 根据策展主题预设 [AppThemePreset] 生成完整 [ThemeData]。
 class AppTheme {
   AppTheme._();
 
-  static ColorScheme _colorScheme({
-    required AppThemeVariant variant,
-    required Brightness brightness,
-  }) {
-    final neutral = AppNeutralScheme.forBrightness(brightness);
-    final accent = AppAccentPalette.forVariant(variant, brightness);
+  static ThemeData fromPreset(AppThemePreset preset) {
+    final palette = AppThemePalettes.forPreset(preset);
+    final cs = palette.colorScheme;
+    final isDark = preset.isDark;
 
-    return neutral.copyWith(
-      primary: accent.primary,
-      onPrimary: accent.onPrimary,
-      primaryContainer: accent.primaryContainer,
-      onPrimaryContainer: accent.onPrimaryContainer,
-      inversePrimary: accent.inversePrimary ?? neutral.inversePrimary,
-      surfaceTint: Colors.transparent,
-    );
-  }
-
-  static ThemeData theme({
-    required AppThemeVariant variant,
-    required Brightness brightness,
-  }) {
-    final cs = _colorScheme(variant: variant, brightness: brightness);
-
-    final appColors =
-        brightness == Brightness.dark ? AppColors.dark(cs) : AppColors.light(cs);
-    final playerColors = PlayerColors.cinema(cs);
+    final appColors = AppColors.forPreset(preset, cs);
+    final playerColors = PlayerColors.forPreset(preset, cs);
 
     final baseTextTheme = buildAppTextTheme();
     final textTheme = baseTextTheme.apply(
@@ -52,11 +32,16 @@ class AppTheme {
     return ThemeData(
       colorScheme: cs,
       useMaterial3: true,
-      brightness: brightness,
+      brightness: preset.brightness,
       fontFamily: AppFonts.latinFamily,
       fontFamilyFallback: AppFonts.fallback,
       scaffoldBackgroundColor: cs.surface,
       textTheme: textTheme,
+      textSelectionTheme: TextSelectionThemeData(
+        cursorColor: cs.primary,
+        selectionColor: cs.primary.withValues(alpha: isDark ? 0.28 : 0.20),
+        selectionHandleColor: cs.primary,
+      ),
       extensions: <ThemeExtension<dynamic>>[appColors, playerColors],
       appBarTheme: AppBarTheme(
         backgroundColor: cs.surface,
@@ -66,16 +51,25 @@ class AppTheme {
         centerTitle: false,
         titleTextStyle: AppFonts.apply(textTheme.titleLarge!).copyWith(
           color: cs.onSurface,
-          fontSize: 20,
+          fontSize: 24,
           fontWeight: FontWeight.w600,
-          letterSpacing: 0.1,
+          letterSpacing: -0.24,
+          height: 32 / 24,
         ),
+        // 与主 Tab 的 MobilePageHeader 同一字号；返回箭头后的标题收紧 8dp，
+        // 避免大标题被推到屏幕中间。
+        titleSpacing: 8,
       ),
       cardTheme: CardThemeData(
-        color: cs.surfaceContainerHighest,
+        color: isDark ? cs.surfaceContainerHigh : cs.surfaceContainerLowest,
         elevation: AppElevation.level0,
         clipBehavior: Clip.antiAlias,
-        shape: const RoundedRectangleBorder(borderRadius: AppRadius.mdR),
+        shape: RoundedRectangleBorder(
+          borderRadius: AppRadius.mdR,
+          side: isDark
+              ? BorderSide.none
+              : BorderSide(color: cs.outlineVariant.withValues(alpha: 0.65)),
+        ),
       ),
       dividerTheme: DividerThemeData(
         color: cs.outlineVariant,
@@ -159,6 +153,11 @@ class AppTheme {
           fontWeight: FontWeight.w500,
           color: cs.onSurface,
         ),
+        secondaryLabelStyle: AppFonts.apply(textTheme.labelMedium!).copyWith(
+          fontSize: 13,
+          fontWeight: FontWeight.w600,
+          color: cs.onPrimaryContainer,
+        ),
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
       ),
       listTileTheme: ListTileThemeData(
@@ -175,7 +174,7 @@ class AppTheme {
         shape: const RoundedRectangleBorder(borderRadius: AppRadius.sheetTop),
       ),
       dialogTheme: DialogThemeData(
-        backgroundColor: cs.surfaceContainerHigh,
+        backgroundColor: isDark ? cs.surfaceContainerHigh : cs.surfaceContainerLowest,
         elevation: AppElevation.level4,
         shape: const RoundedRectangleBorder(borderRadius: AppRadius.xxlR),
       ),
@@ -200,6 +199,12 @@ class AppTheme {
         backgroundColor: cs.surface,
         indicatorColor: cs.primaryContainer,
         elevation: AppElevation.level1,
+        iconTheme: WidgetStateProperty.resolveWith((states) {
+          final selected = states.contains(WidgetState.selected);
+          return IconThemeData(
+            color: selected ? cs.onPrimaryContainer : cs.onSurfaceVariant,
+          );
+        }),
         labelTextStyle: WidgetStateProperty.resolveWith((states) {
           final selected = states.contains(WidgetState.selected);
           return AppFonts.apply(textTheme.labelMedium!).copyWith(
@@ -216,10 +221,8 @@ class AppTheme {
       ),
       sliderTheme: SliderThemeData(
         activeTrackColor: cs.primary,
-        // Not surfaceContainerHighest: on the settings cards that reads at
-        // roughly 1.4:1, below the WCAG 1.4.11 3:1 floor for UI components.
         // onSurfaceVariant clears 3:1 against every neutral surface layer in
-        // both light and dark themes.
+        // all light and dark themes.
         inactiveTrackColor: cs.onSurfaceVariant,
         thumbColor: cs.primary,
         overlayColor: cs.primary.withValues(alpha: 0.12),
@@ -227,7 +230,7 @@ class AppTheme {
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: cs.surfaceContainerHighest,
+        fillColor: cs.surfaceContainerLow,
         border: OutlineInputBorder(
           borderRadius: AppRadius.smR,
           borderSide: BorderSide(color: cs.outlineVariant),

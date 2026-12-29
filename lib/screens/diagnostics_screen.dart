@@ -7,15 +7,20 @@ import 'package:share_plus/share_plus.dart';
 
 import '../core/layout/platform_layout.dart';
 import '../core/logging/app_log.dart';
-import '../widgets/tv/tv_keyboard_handler.dart';
 import '../core/logging/crash_reporter.dart';
 import '../core/logging/log_session.dart';
 import '../core/logging/perf.dart';
 import '../core/logging/perf_report.dart';
 import '../core/theme/app_colors.dart';
+import '../core/theme/app_radius.dart';
+import '../core/theme/app_spacing.dart';
+import '../core/theme/app_text.dart';
+import '../integrations/mp_facade.dart';
+import '../utils/user_facing_error.dart';
+import '../widgets/tv/tv_keyboard_handler.dart';
 
-/// Diagnostics screen — shows session info, log file location, recent
-/// player bootstrap timings, and an "export report to clipboard" action.
+/// Diagnostics screen — flat Operate-mode session info, log export, latency
+/// percentiles, bootstrap timelines, HTTP timings, and crash logs.
 class DiagnosticsScreen extends StatefulWidget {
   const DiagnosticsScreen({super.key});
 
@@ -79,9 +84,8 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
     if (!mounted || maxDays == null) return;
 
     final box = context.findRenderObject() as RenderBox?;
-    final origin = box == null
-        ? null
-        : box.localToGlobal(Offset.zero) & box.size;
+    final origin =
+        box == null ? null : box.localToGlobal(Offset.zero) & box.size;
     try {
       final report = PerfReport.build();
       final file = await AppLog.instance.buildShareBundle(
@@ -104,7 +108,7 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('分享失败：$e')),
+        SnackBar(content: Text('分享失败：${userFacingMessage(e)}')),
       );
     }
   }
@@ -112,9 +116,8 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
   Future<void> _shareCrashes() async {
     if (kIsWeb) return;
     final box = context.findRenderObject() as RenderBox?;
-    final origin = box == null
-        ? null
-        : box.localToGlobal(Offset.zero) & box.size;
+    final origin =
+        box == null ? null : box.localToGlobal(Offset.zero) & box.size;
     try {
       final file = await CrashReporter.instance.buildShareFile();
       if (!mounted) return;
@@ -133,7 +136,7 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('分享失败：$e')),
+        SnackBar(content: Text('分享失败：${userFacingMessage(e)}')),
       );
     }
   }
@@ -154,9 +157,7 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
       builder: (ctx) => AlertDialog(
         title: const Text('清除全部日志'),
         content: const Text(
-          '将删除磁盘上所有日志文件。此操作不可撤销。\n\n'
-          '建议流程：清除日志 → 复现问题 → 分享日志，'
-          '这样导出的日志只包含本次复现的内容。',
+          '将删除本地全部日志文件，且不可撤销。\n\n建议：清除日志 → 复现问题 → 分享日志。',
         ),
         actions: [
           TextButton(
@@ -181,15 +182,14 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('清除失败：$e')),
+        SnackBar(content: Text('清除失败：${userFacingMessage(e)}')),
       );
     }
   }
 
   Future<void> _openLogDirectory() async {
     final path = AppLog.instance.logDirectoryPath;
-    if (path == null) return;
-    if (kIsWeb) return;
+    if (path == null || kIsWeb) return;
     try {
       if (Platform.isWindows) {
         await Process.start('explorer.exe', [path]);
@@ -198,7 +198,6 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
       } else if (Platform.isLinux) {
         await Process.start('xdg-open', [path]);
       } else {
-        // Android: copy path to clipboard instead — file managers vary.
         await Clipboard.setData(ClipboardData(text: path));
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
@@ -208,17 +207,17 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('打开失败：$e')),
+        SnackBar(content: Text('打开失败：${userFacingMessage(e)}')),
       );
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    // _refreshTick is read so setState rebuilds when user taps the refresh button.
-    // The actual data comes from PerfTracer.recent() / AppLog statics below.
     assert(_refreshTick >= 0);
 
+    final cs = Theme.of(context).colorScheme;
+    final isTv = context.isTvUi;
     final session = LogSession.instance;
     final logPath = AppLog.instance.logDirectoryPath;
     final isMobile = !kIsWeb && (Platform.isAndroid || Platform.isIOS);
@@ -232,134 +231,212 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
         .take(20)
         .toList();
 
-    final body = ListView(
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        children: [
-          if (context.isTvUi)
-            TvFocusListTile(
-              autofocus: true,
-              icon: Icons.refresh,
-              title: '刷新数据',
-              onActivate: _bumpRefresh,
-            ),
-          const _SectionHeader(title: '会话信息'),
-          _kv('Session', session.sessionId),
-          _kv('App 版本', session.appVersion),
-          _kv('平台', '${session.platform}${kIsWeb ? '' : ' (${Platform.operatingSystemVersion})'}'),
-          _kv('启动时间', session.startedAt.toIso8601String()),
-          _kv('日志路径', logPath ?? '(未初始化)'),
-          if (isMobile)
-            const Padding(
-              padding: EdgeInsets.fromLTRB(16, 0, 16, 4),
-              child: Text(
-                'Android/iOS 日志位于应用私有目录，文件管理器无法直接访问。'
-                '请使用下方「分享日志」导出。',
-                style: TextStyle(fontSize: 12, color: Colors.grey),
+    final hPad = isTv ? AppSpacing.tvSafe : AppSpacing.lg;
+
+    final list = ListView(
+      padding: EdgeInsets.fromLTRB(hPad, AppSpacing.md, hPad, AppSpacing.xxl),
+      children: [
+        if (isTv) ...[
+          TvFocusListTile(
+            autofocus: true,
+            icon: Icons.refresh_rounded,
+            title: '刷新数据',
+            onActivate: _bumpRefresh,
+          ),
+          const SizedBox(height: AppSpacing.md),
+        ],
+        const _DiagSectionHeader(title: '会话信息'),
+        const SizedBox(height: AppSpacing.sm),
+        _DiagGroup(
+          padding: const EdgeInsets.symmetric(vertical: AppSpacing.xs),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _kv(context, 'Session', session.sessionId),
+              _kv(context, 'App 版本', session.appVersion),
+              _kv(
+                context,
+                '平台',
+                '${session.platform}${kIsWeb ? '' : ' (${Platform.operatingSystemVersion})'}',
               ),
-            ),
-          _ActionsRow(
-            actions: [
-              _ActionButton(
-                icon: Icons.copy_all_outlined,
-                label: '复制诊断报告',
-                onTap: _copyReport,
-              ),
-              if (!kIsWeb)
-                _ActionButton(
-                  icon: Icons.share_outlined,
-                  label: '分享日志',
-                  onTap: _shareLogs,
+              _kv(context, '启动时间', session.startedAt.toIso8601String()),
+              _kv(context, '日志路径', logPath ?? '(未初始化)', showDivider: false),
+              if (isMobile)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+                  child: Text(
+                    '日志位于应用私有目录，请使用下方「分享日志」导出。',
+                    style: AppTextStyles.cardMeta(context),
+                  ),
                 ),
-              if (!kIsWeb)
-                _ActionButton(
-                  icon: Icons.cleaning_services_outlined,
-                  label: '清除日志',
-                  onTap: _clearLogs,
-                ),
-              if (canOpenLogDir && logPath != null)
-                _ActionButton(
-                  icon: Icons.folder_open_outlined,
-                  label: '打开目录',
-                  onTap: _openLogDirectory,
-                ),
-              _ActionButton(
-                icon: Icons.delete_sweep_outlined,
-                label: '清空缓冲',
-                onTap: () {
-                  PerfTracer.clear();
-                  _bumpRefresh();
-                },
-              ),
             ],
           ),
-          const Divider(),
-          _SectionHeader(
-            title: '启动 / 首帧耗时统计',
-            subtitle: '最近 ${startupStats.count.clamp(0, 10)} 次 app_startup · '
-                '${firstFrameStats.count.clamp(0, 10)} 次 player_first_frame',
-          ),
-          _StartupStatsCard(
-            startup: startupStats,
-            firstFrame: firstFrameStats,
-          ),
-          const Divider(),
-          _SectionHeader(
-            title: '最近播放启动（${boots.length}）',
-            subtitle: '从点击播放到首帧的完整耗时分解',
-          ),
-          if (boots.isEmpty)
-            const _EmptyTile(text: '尚无播放记录，启动一次播放后回到此页查看')
-          else
-            ...boots.take(5).map(_buildBootstrapTile),
-          const Divider(),
-          _SectionHeader(
-            title: '最近 HTTP 调用（${apiCalls.length}）',
-            subtitle: 'Emby 接口耗时',
-          ),
-          if (apiCalls.isEmpty)
-            const _EmptyTile(text: '尚无 HTTP 记录')
-          else
-            ..._buildApiList(apiCalls),
-          const Divider(),
-          const _SectionHeader(
-            title: '最近崩溃',
-            subtitle: '从 media_client_crash_*.log 读取，最多 5 条',
-          ),
-          FutureBuilder<List<CrashRecord>>(
-            future: _crashesFuture,
-            builder: (context, snapshot) {
-              if (snapshot.connectionState == ConnectionState.waiting) {
-                return const Padding(
-                  padding: EdgeInsets.all(16),
-                  child: Center(child: CircularProgressIndicator()),
-                );
-              }
-              final crashes = snapshot.data ?? [];
-              if (crashes.isEmpty) {
-                return const _EmptyTile(text: '尚无崩溃记录');
-              }
-              return Column(
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: ElevatedButton.icon(
-                        onPressed: _shareCrashes,
-                        icon: const Icon(Icons.share_outlined, size: 18),
-                        label: const Text('分享崩溃日志'),
-                      ),
+        ),
+        const SizedBox(height: AppSpacing.md),
+        Wrap(
+          spacing: AppSpacing.sm,
+          runSpacing: AppSpacing.sm,
+          children: [
+            _DiagActionButton(
+              icon: Icons.copy_all_outlined,
+              label: '复制诊断报告',
+              primary: true,
+              onTap: _copyReport,
+            ),
+            if (!kIsWeb)
+              _DiagActionButton(
+                icon: Icons.share_outlined,
+                label: '分享日志',
+                onTap: _shareLogs,
+              ),
+            if (!kIsWeb)
+              _DiagActionButton(
+                icon: Icons.cleaning_services_outlined,
+                label: '清除日志',
+                onTap: _clearLogs,
+              ),
+            if (canOpenLogDir && logPath != null)
+              _DiagActionButton(
+                icon: Icons.folder_open_outlined,
+                label: '打开目录',
+                onTap: _openLogDirectory,
+              ),
+            _DiagActionButton(
+              icon: Icons.delete_sweep_outlined,
+              label: '清空缓冲',
+              onTap: () {
+                PerfTracer.clear();
+                _bumpRefresh();
+              },
+            ),
+          ],
+        ),
+        const SizedBox(height: AppSpacing.xl),
+        _DiagSectionHeader(
+          title: '启动 / 首帧耗时统计',
+          meta: '最近 ${startupStats.count.clamp(0, 10)} 次启动 · '
+              '${firstFrameStats.count.clamp(0, 10)} 次首帧',
+        ),
+        const SizedBox(height: AppSpacing.sm),
+        _StartupStatsGroup(
+          startup: startupStats,
+          firstFrame: firstFrameStats,
+        ),
+        const SizedBox(height: AppSpacing.xl),
+        _DiagSectionHeader(
+          title: '最近播放启动',
+          meta: '${boots.length} 条',
+        ),
+        const SizedBox(height: AppSpacing.sm),
+        if (boots.isEmpty)
+          const _DiagEmptyGroup(text: '尚无播放记录，启动一次播放后回到此页查看')
+        else
+          _DiagGroup(
+            padding: EdgeInsets.zero,
+            child: Column(
+              children: [
+                for (var i = 0; i < boots.take(5).length; i++) ...[
+                  if (i > 0)
+                    Divider(
+                      height: 1,
+                      indent: AppSpacing.lg,
+                      endIndent: AppSpacing.lg,
+                      color: cs.outlineVariant.withValues(alpha: 0.4),
                     ),
-                  ),
-                  ...crashes.map(_buildCrashTile),
+                  _buildBootstrapRow(context, boots[i]),
                 ],
-              );
-            },
+              ],
+            ),
           ),
-        ],
-      );
+        const SizedBox(height: AppSpacing.xl),
+        _DiagSectionHeader(
+          title: '最近 HTTP 调用',
+          meta: '${MpFacade.instance.appSubtitle} · ${apiCalls.length} 条',
+        ),
+        const SizedBox(height: AppSpacing.sm),
+        if (apiCalls.isEmpty)
+          const _DiagEmptyGroup(text: '尚无 HTTP 记录')
+        else
+          _DiagGroup(
+            padding: EdgeInsets.zero,
+            child: Column(
+              children: [
+                for (var i = 0; i < apiCalls.length; i++) ...[
+                  if (i > 0)
+                    Divider(
+                      height: 1,
+                      indent: AppSpacing.lg,
+                      endIndent: AppSpacing.lg,
+                      color: cs.outlineVariant.withValues(alpha: 0.35),
+                    ),
+                  _buildApiRow(context, apiCalls[i]),
+                ],
+              ],
+            ),
+          ),
+        const SizedBox(height: AppSpacing.xl),
+        const _DiagSectionHeader(
+          title: '最近崩溃',
+          meta: '最多 5 条',
+        ),
+        const SizedBox(height: AppSpacing.sm),
+        FutureBuilder<List<CrashRecord>>(
+          future: _crashesFuture,
+          builder: (context, snapshot) {
+            if (snapshot.connectionState == ConnectionState.waiting) {
+              return const Padding(
+                padding: EdgeInsets.all(AppSpacing.lg),
+                child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+              );
+            }
+            final crashes = snapshot.data ?? [];
+            if (crashes.isEmpty) {
+              return const _DiagEmptyGroup(text: '尚无崩溃记录');
+            }
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: _DiagActionButton(
+                    icon: Icons.share_outlined,
+                    label: '分享崩溃日志',
+                    onTap: _shareCrashes,
+                  ),
+                ),
+                const SizedBox(height: AppSpacing.sm),
+                _DiagGroup(
+                  padding: EdgeInsets.zero,
+                  child: Column(
+                    children: [
+                      for (var i = 0; i < crashes.length; i++) ...[
+                        if (i > 0)
+                          Divider(
+                            height: 1,
+                            color: cs.outlineVariant.withValues(alpha: 0.4),
+                          ),
+                        _buildCrashTile(context, crashes[i]),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
+      ],
+    );
 
-    if (context.isTvUi) {
+    final body = isTv
+        ? list
+        : Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 880),
+              child: list,
+            ),
+          );
+
+    if (isTv) {
       return TvScreenShell(title: '诊断', body: body);
     }
     return Scaffold(
@@ -368,7 +445,7 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
         actions: [
           IconButton(
             tooltip: '刷新',
-            icon: const Icon(Icons.refresh),
+            icon: const Icon(Icons.refresh_rounded),
             onPressed: _bumpRefresh,
           ),
         ],
@@ -377,50 +454,108 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
     );
   }
 
-  Widget _kv(String k, String v) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(width: 96, child: Text(k, style: const TextStyle(color: Colors.grey))),
-          Expanded(child: SelectableText(v, style: const TextStyle(fontFamily: 'monospace'))),
-        ],
-      ),
+  Widget _kv(
+    BuildContext context,
+    String k,
+    String v, {
+    bool showDivider = true,
+  }) {
+    final cs = Theme.of(context).colorScheme;
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: AppSpacing.lg,
+            vertical: 10,
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SizedBox(
+                width: 88,
+                child: Text(
+                  k,
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: cs.onSurfaceVariant,
+                      ),
+                ),
+              ),
+              const SizedBox(width: AppSpacing.sm),
+              Expanded(
+                child: SelectableText(
+                  v,
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        fontFamily: 'monospace',
+                        color: cs.onSurface,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (showDivider)
+          Divider(
+            height: 1,
+            indent: AppSpacing.lg,
+            endIndent: AppSpacing.lg,
+            color: cs.outlineVariant.withValues(alpha: 0.35),
+          ),
+      ],
     );
   }
 
-  Widget _buildCrashTile(CrashRecord r) {
-    return Card(
-      margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+  Widget _buildCrashTile(BuildContext context, CrashRecord r) {
+    final cs = Theme.of(context).colorScheme;
+    return Theme(
+      data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
       child: ExpansionTile(
-        tilePadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+        tilePadding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.lg,
+          vertical: 4,
+        ),
         title: Text(
           r.preview,
-          style: const TextStyle(fontSize: 13),
+          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                fontWeight: FontWeight.w500,
+              ),
           maxLines: 2,
           overflow: TextOverflow.ellipsis,
         ),
         subtitle: Text(
           '${r.timestamp.toLocal().toIso8601String()} · ${r.source} · sess=${r.sessionId}',
-          style: const TextStyle(fontSize: 11, color: Colors.grey),
+          style: AppTextStyles.cardMeta(context).copyWith(
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
         ),
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+            padding: const EdgeInsets.fromLTRB(
+              AppSpacing.lg,
+              0,
+              AppSpacing.lg,
+              AppSpacing.md,
+            ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                _crashMeta('平台', r.platform),
-                _crashMeta('版本', r.appVersion),
-                _crashMeta('设备', r.device),
-                _crashMeta('Session', r.sessionId),
-                const SizedBox(height: 8),
-                const Text('堆栈', style: TextStyle(fontSize: 12, color: Colors.grey)),
+                _crashMeta(context, '平台', r.platform),
+                _crashMeta(context, '版本', r.appVersion),
+                _crashMeta(context, '设备', r.device),
+                _crashMeta(context, 'Session', r.sessionId),
+                const SizedBox(height: AppSpacing.sm),
+                Text(
+                  '堆栈',
+                  style: AppTextStyles.cardMeta(context),
+                ),
                 const SizedBox(height: 4),
                 SelectableText(
                   r.stackTrace.isEmpty ? '(无堆栈)' : r.stackTrace,
-                  style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
+                  style: TextStyle(
+                    fontFamily: 'monospace',
+                    fontSize: 11,
+                    color: cs.onSurface,
+                  ),
                 ),
               ],
             ),
@@ -430,7 +565,8 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
     );
   }
 
-  Widget _crashMeta(String label, String value) {
+  Widget _crashMeta(BuildContext context, String label, String value) {
+    final cs = Theme.of(context).colorScheme;
     return Padding(
       padding: const EdgeInsets.only(bottom: 2),
       child: Row(
@@ -438,12 +574,19 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
         children: [
           SizedBox(
             width: 56,
-            child: Text(label, style: const TextStyle(fontSize: 11, color: Colors.grey)),
+            child: Text(
+              label,
+              style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),
+            ),
           ),
           Expanded(
             child: SelectableText(
               value,
-              style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
+              style: TextStyle(
+                fontFamily: 'monospace',
+                fontSize: 11,
+                color: cs.onSurface,
+              ),
             ),
           ),
         ],
@@ -451,78 +594,133 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
     );
   }
 
-  Widget _buildBootstrapTile(PerfRecord r) {
-    final color = r.success ? context.appColors.success : context.appColors.danger;
+  Widget _buildBootstrapRow(BuildContext context, PerfRecord r) {
+    final cs = Theme.of(context).colorScheme;
+    final appColors = context.appColors;
+    final color = r.success ? appColors.success : appColors.danger;
     final firstFrameVia = r.context['first_frame_via']?.toString() ?? '?';
-    return Card(
-      margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Container(width: 8, height: 8,
-                  decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
-                const SizedBox(width: 8),
-                Text(
-                  '${r.durationMs} ms',
-                  style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+    return Padding(
+      padding: const EdgeInsets.all(AppSpacing.lg),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 8,
+                height: 8,
+                decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+              ),
+              const SizedBox(width: AppSpacing.sm),
+              Text(
+                '${r.durationMs} ms',
+                style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+              ),
+              const Spacer(),
+              Text(
+                'trace=${r.traceId}',
+                style: TextStyle(
+                  fontFamily: 'monospace',
+                  fontSize: 11,
+                  color: cs.onSurfaceVariant,
                 ),
-                const Spacer(),
-                Text('trace=${r.traceId}',
-                  style: const TextStyle(fontFamily: 'monospace', fontSize: 11, color: Colors.grey)),
-              ],
-            ),
-            const SizedBox(height: 4),
-            Text(
-              '${r.startedAt.toIso8601String()}  first_frame_via=$firstFrameVia',
-              style: const TextStyle(fontSize: 11, color: Colors.grey),
-            ),
-            if (r.errorMessage != null) ...[
-              const SizedBox(height: 6),
-              Text(r.errorMessage!,
-                style: TextStyle(color: context.appColors.danger, fontSize: 12)),
+              ),
             ],
-            const SizedBox(height: 8),
-            if (r.stages.isNotEmpty) _StageBars(stages: r.stages, total: r.durationMs),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            '${r.startedAt.toIso8601String()}  ·  via=$firstFrameVia',
+            style: AppTextStyles.cardMeta(context).copyWith(
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+          if (r.errorMessage != null) ...[
+            const SizedBox(height: 6),
+            Text(
+              r.errorMessage!,
+              style: TextStyle(color: appColors.danger, fontSize: 12),
+            ),
           ],
-        ),
+          if (r.stages.isNotEmpty) ...[
+            const SizedBox(height: AppSpacing.sm),
+            _StageBars(stages: r.stages, total: r.durationMs),
+          ],
+        ],
       ),
     );
   }
 
-  List<Widget> _buildApiList(List<PerfRecord> rows) {
-    return rows.map((r) {
-      final host = r.context['host'] ?? '?';
-      final path = r.context['path'] ?? '?';
-      final status = r.context['status']?.toString() ?? (r.success ? 'ok' : 'err');
-      final method = r.name.split('.').last.toUpperCase();
-      final slow = r.durationMs > 1000;
-      return ListTile(
-        dense: true,
-        leading: SizedBox(
-          width: 56,
-          child: Text(
-            '${r.durationMs}ms',
-            textAlign: TextAlign.right,
-            style: TextStyle(
-              fontFamily: 'monospace',
-              color: !r.success ? Colors.red : (slow ? Colors.orange : null),
-              fontWeight: slow || !r.success ? FontWeight.bold : null,
+  Widget _buildApiRow(BuildContext context, PerfRecord r) {
+    final cs = Theme.of(context).colorScheme;
+    final appColors = context.appColors;
+    final host = r.context['host'] ?? '?';
+    final path = r.context['path'] ?? '?';
+    final status =
+        r.context['status']?.toString() ?? (r.success ? 'ok' : 'err');
+    final method = r.name.split('.').last.toUpperCase();
+    final slow = r.durationMs > 1000;
+    final msColor = !r.success
+        ? appColors.danger
+        : (slow ? appColors.warning : cs.onSurface);
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(
+        horizontal: AppSpacing.lg,
+        vertical: 10,
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 62,
+            child: Text(
+              '${r.durationMs} ms',
+              textAlign: TextAlign.right,
+              style: TextStyle(
+                fontFamily: 'monospace',
+                fontSize: 12,
+                color: msColor,
+                fontWeight: slow || !r.success ? FontWeight.w700 : FontWeight.w500,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
             ),
           ),
-        ),
-        title: Text('$method $path', style: const TextStyle(fontFamily: 'monospace', fontSize: 12)),
-        subtitle: Text('$host · $status', style: const TextStyle(fontSize: 11)),
-      );
-    }).toList();
+          const SizedBox(width: AppSpacing.md),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '$method $path',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontFamily: 'monospace',
+                    fontSize: 12,
+                    color: cs.onSurface,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  '$host · $status',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppTextStyles.cardMeta(context),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
   }
 }
 
-class _StartupStatsCard extends StatelessWidget {
-  const _StartupStatsCard({
+class _StartupStatsGroup extends StatelessWidget {
+  const _StartupStatsGroup({
     required this.startup,
     required this.firstFrame,
   });
@@ -532,42 +730,48 @@ class _StartupStatsCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Card(
-      margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _metricRow('app_startup', startup),
-            const SizedBox(height: 12),
-            _metricRow('player_first_frame', firstFrame),
-            const SizedBox(height: 8),
-            const Text(
-              'P50/P90 基于最近 10 次成功记录；重启后从日志文件恢复。',
-              style: TextStyle(fontSize: 11, color: Colors.grey),
-            ),
-          ],
-        ),
+    final cs = Theme.of(context).colorScheme;
+    return _DiagGroup(
+      padding: const EdgeInsets.all(AppSpacing.lg),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _metricRow(context, 'app_startup', startup),
+          const SizedBox(height: AppSpacing.md),
+          Divider(
+            height: 1,
+            color: cs.outlineVariant.withValues(alpha: 0.35),
+          ),
+          const SizedBox(height: AppSpacing.md),
+          _metricRow(context, 'player_first_frame', firstFrame),
+          const SizedBox(height: AppSpacing.md),
+          Text(
+            'P50/P90 基于最近 10 次成功记录，重启后从日志恢复。',
+            style: AppTextStyles.cardMeta(context),
+          ),
+        ],
       ),
     );
   }
 
-  Widget _metricRow(String label, PerfLatencyStats stats) {
+  Widget _metricRow(BuildContext context, String label, PerfLatencyStats stats) {
+    final cs = Theme.of(context).colorScheme;
     final sample = stats.count;
-    final p50 = stats.p50Ms;
-    final p90 = stats.p90Ms;
     final value = sample == 0
         ? '尚无数据'
-        : 'P50 ${p50}ms · P90 ${p90}ms · n=$sample';
+        : 'P50 ${stats.p50Ms} ms · P90 ${stats.p90Ms} ms · n=$sample';
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         SizedBox(
-          width: 140,
+          width: 148,
           child: Text(
             label,
-            style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+            style: TextStyle(
+              fontFamily: 'monospace',
+              fontSize: 12.5,
+              color: cs.onSurfaceVariant,
+            ),
           ),
         ),
         Expanded(
@@ -575,8 +779,10 @@ class _StartupStatsCard extends StatelessWidget {
             value,
             style: TextStyle(
               fontFamily: 'monospace',
-              fontSize: 12,
-              color: sample == 0 ? Colors.grey : null,
+              fontSize: 12.5,
+              fontWeight: sample == 0 ? FontWeight.w400 : FontWeight.w600,
+              color: sample == 0 ? cs.onSurfaceVariant : cs.onSurface,
+              fontFeatures: const [FontFeature.tabularFigures()],
             ),
           ),
         ),
@@ -585,64 +791,120 @@ class _StartupStatsCard extends StatelessWidget {
   }
 }
 
-class _SectionHeader extends StatelessWidget {
-  const _SectionHeader({required this.title, this.subtitle});
+class _DiagSectionHeader extends StatelessWidget {
+  const _DiagSectionHeader({required this.title, this.meta});
   final String title;
-  final String? subtitle;
+  final String? meta;
+
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
-          if (subtitle != null)
-            Text(subtitle!, style: const TextStyle(fontSize: 12, color: Colors.grey)),
-        ],
+    return Wrap(
+      spacing: AppSpacing.sm,
+      runSpacing: 2,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Text(title, style: AppTextStyles.sectionTitle(context)),
+        if (meta != null && meta!.isNotEmpty)
+          Text(
+            meta!,
+            style: AppTextStyles.cardMeta(context).copyWith(
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class _DiagGroup extends StatelessWidget {
+  const _DiagGroup({
+    required this.child,
+    this.padding = const EdgeInsets.all(AppSpacing.lg),
+  });
+
+  final Widget child;
+  final EdgeInsetsGeometry padding;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: isDark ? cs.surfaceContainerLow : cs.surfaceContainerLowest,
+        borderRadius: AppRadius.mdR,
+        border: Border.all(
+          color: cs.outlineVariant.withValues(alpha: isDark ? 0.35 : 0.6),
+        ),
+      ),
+      child: Padding(
+        padding: padding,
+        child: child,
       ),
     );
   }
 }
 
-class _EmptyTile extends StatelessWidget {
-  const _EmptyTile({required this.text});
+class _DiagEmptyGroup extends StatelessWidget {
+  const _DiagEmptyGroup({required this.text});
   final String text;
+
   @override
-  Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-        child: Text(text, style: const TextStyle(color: Colors.grey)),
-      );
+  Widget build(BuildContext context) {
+    return _DiagGroup(
+      padding: const EdgeInsets.symmetric(
+        horizontal: AppSpacing.lg,
+        vertical: 14,
+      ),
+      child: Text(text, style: AppTextStyles.cardMeta(context)),
+    );
+  }
 }
 
-class _ActionsRow extends StatelessWidget {
-  const _ActionsRow({required this.actions});
-  final List<Widget> actions;
-  @override
-  Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-        child: Wrap(spacing: 8, runSpacing: 8, children: actions),
-      );
-}
+class _DiagActionButton extends StatelessWidget {
+  const _DiagActionButton({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.primary = false,
+  });
 
-class _ActionButton extends StatelessWidget {
-  const _ActionButton({required this.icon, required this.label, required this.onTap});
   final IconData icon;
   final String label;
   final VoidCallback onTap;
+  final bool primary;
+
   @override
-  Widget build(BuildContext context) => ElevatedButton.icon(
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    if (primary) {
+      return FilledButton.tonalIcon(
         onPressed: onTap,
-        icon: Icon(icon, size: 18),
+        icon: Icon(icon, size: 17),
         label: Text(label),
-        style: ElevatedButton.styleFrom(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          textStyle: const TextStyle(fontSize: 13),
-        ),
       );
+    }
+    return OutlinedButton.icon(
+      onPressed: onTap,
+      style: OutlinedButton.styleFrom(
+        backgroundColor:
+            isDark ? cs.surfaceContainerLow : cs.surfaceContainerLowest,
+        side: BorderSide(
+          color: cs.outlineVariant.withValues(alpha: isDark ? 0.45 : 0.65),
+        ),
+        padding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.md,
+          vertical: 10,
+        ),
+      ),
+      icon: Icon(icon, size: 17),
+      label: Text(label),
+    );
+  }
 }
 
-/// Visual breakdown of a bootstrap's stages — a tiny horizontal bar chart.
+/// Theme-harmonized restrained horizontal stage bar breakdown (no rainbow toy bars).
 class _StageBars extends StatelessWidget {
   const _StageBars({required this.stages, required this.total});
   final List<PerfStage> stages;
@@ -651,41 +913,65 @@ class _StageBars extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (total <= 0 || stages.isEmpty) return const SizedBox.shrink();
-    final palette = [
-      Colors.blue, Colors.teal, Colors.orange, Colors.purple,
-      Colors.green, Colors.indigo, Colors.pink, Colors.brown,
+    final cs = Theme.of(context).colorScheme;
+    final appColors = context.appColors;
+    final palette = <Color>[
+      cs.primary,
+      appColors.info,
+      appColors.success,
+      cs.secondary,
+      cs.tertiary,
+      cs.onSurfaceVariant.withValues(alpha: 0.65),
     ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
-          children: List.generate(stages.length, (i) {
-            final s = stages[i];
-            final flex = s.elapsedMs <= 0 ? 1 : s.elapsedMs;
-            return Expanded(
-              flex: flex,
-              child: Tooltip(
-                message: '${s.name}: ${s.elapsedMs}ms',
-                child: Container(
-                  height: 14,
-                  color: palette[i % palette.length],
+        ClipRRect(
+          borderRadius: AppRadius.xsR,
+          child: Row(
+            children: List.generate(stages.length, (i) {
+              final s = stages[i];
+              final flex = s.elapsedMs <= 0 ? 1 : s.elapsedMs;
+              return Expanded(
+                flex: flex,
+                child: Tooltip(
+                  message: '${s.name}: ${s.elapsedMs}ms',
+                  child: Container(
+                    height: 8,
+                    color: palette[i % palette.length],
+                  ),
                 ),
-              ),
-            );
-          }),
+              );
+            }),
+          ),
         ),
-        const SizedBox(height: 6),
+        const SizedBox(height: 8),
         Wrap(
-          spacing: 12, runSpacing: 2,
+          spacing: 12,
+          runSpacing: 4,
           children: List.generate(stages.length, (i) {
             final s = stages[i];
             return Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Container(width: 8, height: 8, color: palette[i % palette.length]),
-                const SizedBox(width: 4),
-                Text('${s.name}: ${s.elapsedMs}ms',
-                  style: const TextStyle(fontSize: 11, fontFamily: 'monospace')),
+                Container(
+                  width: 7,
+                  height: 7,
+                  decoration: BoxDecoration(
+                    color: palette[i % palette.length],
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                const SizedBox(width: 5),
+                Text(
+                  '${s.name}: ${s.elapsedMs}ms',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontFamily: 'monospace',
+                    color: cs.onSurfaceVariant,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
               ],
             );
           }),

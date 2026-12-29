@@ -1,3 +1,5 @@
+import 'package:flutter/widgets.dart';
+
 import '../../core/theme/app_radius.dart';
 
 /// Stitch home screen layout tokens (`streaming-home-cinematic-clean-ui`).
@@ -48,81 +50,97 @@ abstract final class HomeLayout {
   /// Recommend poster width:height = 2:3 (slimmer vertical rectangle; matches [MediaCard]).
   static const recommendPosterAspectRatio = 2 / 3;
 
-  /// PC sidebar (`w-64`) and content shell.
-  static const pcSidebarWidth = 256.0;
-  static const pcSidebarPaddingTop = 32.0;
+  /// PC sidebar and content shell (v2.1 sleek cinema rail).
+  static const pcSidebarWidth = 224.0;
+  static const pcSidebarPaddingTop = 24.0;
   static const pcSidebarNavInset = 12.0;
-  static const pcSidebarBrandInset = 24.0;
-  static const pcSidebarBrandGap = 32.0;
-  static const pcSidebarNavGap = 8.0;
-  static const pcSidebarNavPaddingH = 24.0;
-  static const pcSidebarNavPaddingV = 12.0;
-  static const pcSidebarIconSize = 24.0;
-  static const pcSidebarIconGap = 16.0;
-  static const pcContentMaxWidth = 1200.0;
-  /// Larger posters (4-up) — posters are the product; give them more canvas.
-  static const pcRecommendColumns = 4;
+  static const pcSidebarBrandInset = 20.0;
+  static const pcSidebarBrandGap = 20.0;
+  static const pcSidebarNavGap = 4.0;
+  static const pcSidebarNavPaddingH = 14.0;
+  static const pcSidebarNavPaddingV = 10.0;
+  static const pcSidebarIconSize = 20.0;
+  static const pcSidebarIconGap = 12.0;
+  static const pcContentMaxWidth = 1240.0;
+  /// 5-up on desktop: denser than the old 4-up while posters stay large.
+  static const pcRecommendColumns = 5;
   static const pcHeroAspectRatio = 16 / 9;
-  static const pcSectionGap = 28.0;
-  static const pcSectionTitleFontSize = 24.0;
-  static const pcSectionTitleLineHeight = 32 / 24;
+  static const pcSectionGap = 32.0;
+  static const pcSectionTitleFontSize = 22.0;
+  static const pcSectionTitleLineHeight = 30 / 22;
   /// Hero title — scaled down from Stitch `display-lg` for typical desktop DPI.
-  static const pcHeroTitleFontSize = 32.0;
-  static const pcHeroTitleLineHeight = 40 / 32;
-  /// Stitch `p-xl` on hero overlay content.
-  static const pcHeroContentPadding = 40.0;
-  /// Stitch `p-lg` on secondary continue cards.
-  static const pcSecondaryContentPadding = 24.0;
+  static const pcHeroTitleFontSize = 30.0;
+  static const pcHeroTitleLineHeight = 38 / 30;
+  /// Hero overlay content padding.
+  static const pcHeroContentPadding = 32.0;
+  /// Secondary continue cards padding.
+  static const pcSecondaryContentPadding = 18.0;
   static const pcHeroBadgeTitleGap = 8.0;
-  static const pcHeroTitleMetaGap = 4.0;
-  static const pcHeroMetaProgressGap = 16.0;
-  static const pcHeroProgressButtonGap = 24.0;
+  static const pcHeroTitleMetaGap = 6.0;
+  static const pcHeroMetaProgressGap = 14.0;
+  static const pcHeroProgressButtonGap = 18.0;
   static const pcSecondaryTitleMetaGap = 4.0;
-  static const pcSecondaryMetaProgressGap = 12.0;
-  /// Stitch `max-w-md` progress track on hero card.
-  static const pcHeroProgressMaxWidth = 520.0;
-  static const pcProgressBarHeight = 4.0;
-  static const pcHeroImageOpacity = 0.8;
-  static const pcSecondaryImageOpacity = 0.7;
-  static const pcSecondaryUniformDarken = 0.18;
-  static const pcHeroUniformDarken = 0.08;
-  static const pcRecommendImageOpacity = 0.8;
-  static const pcRecommendUniformDarken = 0.06;
-  /// Stitch `top-3` badge inset on recommend posters.
-  static const pcRecommendBadgeInset = 12.0;
-  /// Stitch `p-sm` footer on recommend posters.
+  static const pcSecondaryMetaProgressGap = 10.0;
+  /// Progress track on hero card.
+  static const pcHeroProgressMaxWidth = 420.0;
+  static const pcProgressBarHeight = 3.5;
+  /// v2.1 Content Canvas Purity: keep media vibrant at rest; legibility comes from directional scrim.
+  static const pcHeroImageOpacity = 1.0;
+  static const pcSecondaryImageOpacity = 1.0;
+  static const pcSecondaryUniformDarken = 0.0;
+  static const pcHeroUniformDarken = 0.0;
+  static const pcRecommendImageOpacity = 1.0;
+  static const pcRecommendUniformDarken = 0.0;
+  /// Badge inset on recommend posters.
+  static const pcRecommendBadgeInset = 10.0;
+  /// Footer padding on recommend posters.
   static const pcRecommendFooterPadding = 12.0;
-  /// Stitch `bottom-sm` / `right-sm` on recommend play button.
-  static const pcRecommendPlayButtonInset = 8.0;
+  /// Play button inset on recommend posters.
+  static const pcRecommendPlayButtonInset = 10.0;
   static const pcRecommendPlayButtonSize = 40.0;
-  /// Stitch `translate-y-2` footer lift before hover.
+  /// Footer lift before hover.
   static const pcRecommendFooterHoverOffset = 8.0;
-  static const pcRecommendImageHoverScale = 1.05;
+  static const pcRecommendImageHoverScale = 1.04;
   static const pcHeroMetaFontSize = 14.0;
-  /// Stitch `px-8 py-3` hero action pills.
-  static const pcActionButtonHPad = 32.0;
-  static const pcActionButtonVPad = 12.0;
-  static const pcActionButtonGap = 16.0;
-  static const pcActionButtonFontSize = 12.0;
-  static const pcHeroPlayIconSize = 24.0;
-  static const pcHeroPlayIconGap = 8.0;
+  /// Hero action pills — balanced 14px consumer-grade proportions.
+  static const pcActionButtonHPad = 24.0;
+  static const pcActionButtonVPad = 11.0;
+  static const pcActionButtonGap = 12.0;
+  static const pcActionButtonFontSize = 14.0;
+  static const pcHeroPlayIconSize = 20.0;
+  static const pcHeroPlayIconGap = 6.0;
 
   static const posterTitleFontSize = 14.0;
   static const posterTitleLineHeight = 20 / 14;
+  static const posterTitleSubtitleGap = 2.0;
   static const posterSubtitleFontSize = 12.0;
   static const posterSubtitleLineHeight = 16 / 12;
 
-  /// Caption block below recommend posters (title + subtitle + gap).
+  /// Caption block below recommend posters at 1.0x text scale.
   static double get recommendCaptionHeight =>
-      posterTitleGap +
-      posterTitleFontSize * posterTitleLineHeight +
-      posterSubtitleFontSize * posterSubtitleLineHeight;
+      recommendCaptionHeightFor(TextScaler.noScaling);
 
-  /// Grid cell height for [HomeRecommendCard] tiles (matches homepage recommend section).
-  static double recommendGridCellHeight(double tileWidth, {bool pcStyle = false}) {
-    const layoutSlopPx = 2.0;
+  /// Scaled caption block height below 2:3 posters (title + gap + meta).
+  static double recommendCaptionHeightFor(TextScaler textScaler) =>
+      posterTitleGap +
+      textScaler.scale(posterTitleFontSize) * posterTitleLineHeight +
+      posterTitleSubtitleGap +
+      textScaler.scale(posterSubtitleFontSize) * posterSubtitleLineHeight;
+
+  /// Grid cell height for [HomeRecommendCard] tiles.
+  ///
+  /// Under DESIGN v2.1 (Clean Poster Rule), both Mobile and Desktop render
+  /// titles & metadata beneath the 2:3 poster rather than overlaying the art.
+  /// Always reserve scaled caption space so rows never clip or occlude.
+  static double recommendGridCellHeight(
+    double tileWidth, {
+    bool pcStyle = false,
+    TextScaler textScaler = TextScaler.noScaling,
+    bool showCaption = true,
+  }) {
+    const layoutSlopPx = 4.0;
     final posterH = tileWidth / recommendPosterAspectRatio;
-    if (pcStyle) return posterH + layoutSlopPx;
-    return posterH + recommendCaptionHeight + layoutSlopPx;
+    if (!showCaption) return posterH + layoutSlopPx;
+    return posterH + recommendCaptionHeightFor(textScaler) + layoutSlopPx;
   }
 }

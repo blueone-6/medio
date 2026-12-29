@@ -141,14 +141,27 @@ Duration? collapsedPositionRecoveryTarget({
 
 /// If [pos] is an implausible jump to ≈duration — i.e. the last confirmed
 /// mid-file position was not near the end, yet [pos] is at/near the end far
-/// faster than real (≈1x) playback could have covered that content distance —
+/// faster than [playbackRate] could have covered that content distance —
 /// returns that confirmed position as the recovery target. Returns null when
 /// the position is a plausible result of actual playback.
 ///
-/// Real playback covers ~1x, so wall-time ≈ content-time; a spurious EOF
-/// (CDN byte-range failure during resume/open) has wall-time << content-time.
+/// Playback covers [playbackRate]× content per second of wall time, so a
+/// spurious EOF (CDN byte-range failure during resume/open) has
+/// wall-time << content-time/rate. Omitting the rate is the bug that froze the
+/// progress bar near the end of every sped-up session: the confirmed position
+/// stops refreshing inside the near-end window, so at 2x the remaining ~8% is
+/// "impossible" at the 1x assumption and gets clamped back for the whole
+/// finale (the bar sticks at ~92% while the video finishes).
+///
 /// Requiring a >10s content gap keeps the genuine end-of-movie case (last
 /// confirmed position within seconds of the end) from being misread.
+///
+/// A user seek issued *after* the confirmation is user intent, not playback
+/// distance: only the content played since that seek has to fit in the seek's
+/// own age. Ignoring this made dragging the bar into the near-end window look
+/// like a spurious EOF once the live position drifted more than 5s past the
+/// seek target — the guard rewound the seek and the progress bar snapped back
+/// while the video kept playing to its end.
 Duration? implausibleEndJumpTarget({
   required Duration pos,
   required Duration duration,
@@ -156,6 +169,7 @@ Duration? implausibleEndJumpTarget({
   required Duration? confirmedAge,
   Duration? userSeekTarget,
   Duration? userSeekAge,
+  double playbackRate = 1.0,
 }) {
   if (userSeekTarget != null &&
       userSeekAge != null &&
@@ -168,6 +182,31 @@ Duration? implausibleEndJumpTarget({
   if (isPlaybackNearEnd(confirmedPos, duration)) return null;
   final contentGap = pos - confirmedPos;
   if (contentGap <= const Duration(seconds: 10)) return null;
-  if (confirmedAge >= contentGap - const Duration(seconds: 3)) return null;
+  // Rates are clamped to positive values so a transient 0 from the player
+  // cannot disable the guard.
+  final rate = playbackRate.isFinite && playbackRate > 0 ? playbackRate : 1.0;
+
+  // Content the elapsed wall time could have played at this rate...
+  var plausiblePosition = confirmedPos + _scaledByRate(confirmedAge, rate);
+  // ...plus a user seek issued after that confirmation. The seek jump itself
+  // costs no wall time; only playback since the seek has to fit its age. A
+  // seek issued before the confirmation is already reflected in
+  // [confirmedPos], so it must not be counted twice.
+  if (userSeekTarget != null &&
+      userSeekAge != null &&
+      userSeekAge < confirmedAge) {
+    final positionAtSeek =
+        confirmedPos + _scaledByRate(confirmedAge - userSeekAge, rate);
+    final jumpStart = positionAtSeek > userSeekTarget
+        ? positionAtSeek
+        : userSeekTarget;
+    plausiblePosition = jumpStart + _scaledByRate(userSeekAge, rate);
+  }
+
+  // The usual 3s jitter margin.
+  if (pos <= plausiblePosition + const Duration(seconds: 3)) return null;
   return confirmedPos;
 }
+
+Duration _scaledByRate(Duration content, double rate) =>
+    Duration(microseconds: (content.inMicroseconds * rate).round());

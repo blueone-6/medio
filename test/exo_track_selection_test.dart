@@ -143,7 +143,7 @@ void main() {
       expect((target as ExoSubtitleExternal).option.index, 15);
     });
 
-    test('embedded stream with no native match is still fetched as a fallback', () {
+    test('embedded stream with no native match is never fetched via Emby API', () {
       final target = resolveInitialSubtitleSelection(
         saved: 'auto',
         embySubtitles: [
@@ -151,8 +151,7 @@ void main() {
         ],
         nativeTextTracks: const [],
       );
-      expect(target, isA<ExoSubtitleExternal>());
-      expect((target as ExoSubtitleExternal).option.index, 2);
+      expect(target, isA<ExoSubtitleOff>());
     });
 
     test('auto falls back to the default-flagged bitmap (PGS) muxed track', () {
@@ -218,14 +217,14 @@ void main() {
       expect(choices.map((c) => c.index), [3]);
     });
 
-    test('embedded streams stay reachable without native tracks', () {
+    test('embedded streams are never exposed as external API fetches', () {
       final choices = externalSubtitleChoices(
         embySubtitles: [
           _sub(index: 2, isExternal: false, language: 'chi'),
         ],
         nativeTextTracks: const [],
       );
-      expect(choices.map((c) => c.index), [2]);
+      expect(choices, isEmpty);
     });
 
     test('bitmap streams are never offered as fetchable', () {

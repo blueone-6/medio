@@ -1,7 +1,9 @@
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_radius.dart';
+import 'player_hud_surface.dart';
 
 /// Gesture feedback overlay kinds shown during Android touch interaction.
 enum PlayerGestureHudKind { none, seek, volume, brightness, speed }
@@ -16,6 +18,10 @@ class PlayerGestureHud extends StatelessWidget {
     this.seekSeconds = 0,
     this.seekTarget,
     this.seekDuration,
+    this.seekChapterTitle,
+    this.seekPreviewImageUrl,
+    this.seekPreviewImageHeaders = const <String, String>{},
+    this.isTv = false,
   });
 
   final bool visible;
@@ -24,6 +30,10 @@ class PlayerGestureHud extends StatelessWidget {
   final int seekSeconds;
   final Duration? seekTarget;
   final Duration? seekDuration;
+  final String? seekChapterTitle;
+  final String? seekPreviewImageUrl;
+  final Map<String, String> seekPreviewImageHeaders;
+  final bool isTv;
 
   static String fmtHms(Duration d) {
     final h = d.inHours.toString().padLeft(2, '0');
@@ -81,6 +91,14 @@ class PlayerGestureHud extends StatelessWidget {
     }
 
     final player = context.playerColors;
+    final seekProgress = (kind == PlayerGestureHudKind.seek &&
+            seekTarget != null &&
+            seekDuration != null &&
+            seekDuration!.inMilliseconds > 0)
+        ? (seekTarget!.inMilliseconds / seekDuration!.inMilliseconds)
+            .clamp(0.0, 1.0)
+        : null;
+    final effectiveBarValue = barValue ?? (isTv ? seekProgress : null);
 
     return Positioned.fill(
       child: IgnorePointer(
@@ -93,50 +111,111 @@ class PlayerGestureHud extends StatelessWidget {
             opacity: visible ? 1 : 0,
             duration: const Duration(milliseconds: 180),
             child: Center(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  color: player.hudBackground,
-                  borderRadius: AppRadius.lgR,
-                  border: Border.all(color: player.hudBorder),
-                ),
+              child: PlayerCinemaGlass(
+                borderRadius: AppRadius.lgR,
+                blurSigma: 16,
+                opacity: 0.88,
                 child: Padding(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 28, vertical: 18),
+                  padding: EdgeInsets.symmetric(
+                    horizontal: isTv ? 32 : 26,
+                    vertical: isTv ? 22 : 18,
+                  ),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(icon, color: player.foreground, size: 28),
-                      const SizedBox(height: 8),
+                      if (kind == PlayerGestureHudKind.seek &&
+                          seekPreviewImageUrl != null &&
+                          seekPreviewImageUrl!.trim().isNotEmpty) ...[
+                        ClipRRect(
+                          borderRadius: AppRadius.smR,
+                          child: SizedBox(
+                            width: isTv ? 240 : 176,
+                            height: isTv ? 135 : 99,
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                ColoredBox(color: player.panelRaised),
+                                CachedNetworkImage(
+                                  imageUrl: seekPreviewImageUrl!,
+                                  httpHeaders: seekPreviewImageHeaders.isEmpty
+                                      ? null
+                                      : seekPreviewImageHeaders,
+                                  fit: BoxFit.cover,
+                                  fadeInDuration:
+                                      const Duration(milliseconds: 80),
+                                  errorWidget: (_, __, ___) => Icon(
+                                    Icons.movie_outlined,
+                                    color: player.foregroundFaint,
+                                    size: 24,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        SizedBox(height: isTv ? 14 : 10),
+                      ],
+                      Icon(
+                        icon,
+                        color: kind == PlayerGestureHudKind.speed
+                            ? player.accent
+                            : player.foreground,
+                        size: isTv ? 34 : 28,
+                      ),
+                      SizedBox(height: isTv ? 10 : 8),
                       Text(
                         label,
                         style: TextStyle(
                           color: player.foreground,
-                          fontSize: 16,
-                          fontWeight: FontWeight.w600,
+                          fontSize: isTv ? 22 : 16,
+                          fontWeight: FontWeight.w700,
+                          fontFeatures: const [FontFeature.tabularFigures()],
                         ),
                       ),
+                      if (kind == PlayerGestureHudKind.seek &&
+                          seekChapterTitle != null &&
+                          seekChapterTitle!.trim().isNotEmpty) ...[
+                        SizedBox(height: isTv ? 6 : 4),
+                        ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxWidth: isTv ? 260 : 200,
+                          ),
+                          child: Text(
+                            seekChapterTitle!.trim(),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: player.accent,
+                              fontSize: isTv ? 15 : 12.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
                       if (subtitle != null) ...[
-                        const SizedBox(height: 6),
+                        SizedBox(height: isTv ? 8 : 6),
                         Text(
                           subtitle,
                           style: TextStyle(
                             color: player.foregroundDim,
-                            fontSize: 13,
+                            fontSize: isTv ? 15.5 : 13,
                             fontFeatures: const [FontFeature.tabularFigures()],
                           ),
                         ),
                       ],
-                      if (barValue != null) ...[
-                        const SizedBox(height: 10),
+                      if (effectiveBarValue != null) ...[
+                        SizedBox(height: isTv ? 12 : 10),
                         SizedBox(
-                          width: 140,
+                          width: isTv ? 220 : 140,
                           child: ClipRRect(
-                            borderRadius: const BorderRadius.all(Radius.circular(2)),
+                            borderRadius:
+                                const BorderRadius.all(Radius.circular(2.5)),
                             child: LinearProgressIndicator(
-                              value: barValue,
-                              minHeight: 4,
+                              value: effectiveBarValue,
+                              minHeight: isTv ? 5 : 4,
                               backgroundColor: player.progressTrack,
-                              color: player.progressActive.withValues(alpha: 0.9),
+                              color: player.accent,
                             ),
                           ),
                         ),

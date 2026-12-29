@@ -54,6 +54,7 @@ enum HomeLoadSection {
   libraries,
   resume,
   recommendations,
+  latest,
 }
 
 /// Maps thrown errors to short, user-readable Chinese copy.
@@ -62,6 +63,9 @@ String userFacingMessage(Object error) => userFacingErrorInfo(error).message;
 UserFacingErrorInfo userFacingErrorInfo(Object error) {
   if (error is ApiException) {
     return _apiExceptionInfo(error);
+  }
+  if (error is HttpStatusException) {
+    return _httpStatusExceptionInfo(error);
   }
   if (error is DioException) {
     return _dioInfo(error);
@@ -79,7 +83,7 @@ UserFacingErrorInfo userFacingErrorInfo(Object error) {
     return const UserFacingErrorInfo(
       kind: UserFacingErrorKind.network,
       message: '无法连接服务器，请检查网络与服务器地址',
-      hint: '确认电脑已联网，且 Emby 地址与端口填写正确',
+      hint: '请确认设备已联网，且服务器地址填写正确',
     );
   }
   if (_containsAny(text, const ['TimeoutException', 'receive timeout', 'connection timeout'])) {
@@ -93,7 +97,7 @@ UserFacingErrorInfo userFacingErrorInfo(Object error) {
     return const UserFacingErrorInfo(
       kind: UserFacingErrorKind.unauthorized,
       message: '登录已失效，请重新配置服务器',
-      hint: '在设置中更新 API 密钥或重新登录',
+      hint: '请在「设置」中重新登录或检查服务器配置',
     );
   }
   if (_containsAny(text, const ['403', 'Forbidden'])) {
@@ -134,17 +138,20 @@ UserFacingErrorInfo homeSectionErrorInfo(Object error, HomeLoadSection section) 
   final base = userFacingErrorInfo(error);
   final title = switch (section) {
     HomeLoadSection.libraries => '媒体库加载失败',
-    HomeLoadSection.resume => '继续观看加载失败',
+    HomeLoadSection.resume => '最近播放加载失败',
     HomeLoadSection.recommendations => '推荐内容加载失败',
+    HomeLoadSection.latest => '最近更新加载失败',
   };
 
   final hint = switch ((base.kind, section)) {
-    (UserFacingErrorKind.notConfigured, _) => '在设置中填写 Emby 服务器地址与 API 密钥',
-    (UserFacingErrorKind.unauthorized, _) => '在设置中重新登录或更新 API 密钥',
+    (UserFacingErrorKind.notConfigured, _) => '请在「设置」中配置服务器地址',
+    (UserFacingErrorKind.unauthorized, _) => '请在「设置」中重新登录',
     (UserFacingErrorKind.network, HomeLoadSection.recommendations) =>
-      '续播区块可能仍可用，可先重试本区块或下拉刷新',
+      '可点击重试或下拉刷新页面',
     (UserFacingErrorKind.network, HomeLoadSection.resume) =>
-      '推荐区块可能仍可用，可先重试本区块或下拉刷新',
+      '可点击重试或下拉刷新页面',
+    (UserFacingErrorKind.network, HomeLoadSection.latest) =>
+      '可点击重试或下拉刷新页面',
     (UserFacingErrorKind.network, HomeLoadSection.libraries) =>
       '确认网络正常后重试，或检查服务器地址',
     (UserFacingErrorKind.timeout, _) => '服务器响应较慢，稍等片刻后再试',
@@ -166,6 +173,13 @@ UserFacingErrorInfo _apiExceptionInfo(ApiException e) {
       hint: '在设置中填写服务器地址与 API 密钥',
     );
   }
+  if (_isNotLoggedInMessage(e.message)) {
+    return const UserFacingErrorInfo(
+      kind: UserFacingErrorKind.unauthorized,
+      message: '登录已失效，请重新登录',
+      hint: '请在「设置」中重新登录账号',
+    );
+  }
 
   final msg = e.message.trim();
   if (msg.isNotEmpty && !_looksTechnical(msg)) {
@@ -185,6 +199,36 @@ UserFacingErrorInfo _apiExceptionInfo(ApiException e) {
   );
 }
 
+UserFacingErrorInfo _httpStatusExceptionInfo(HttpStatusException e) {
+  final msg = e.message.trim();
+  if (msg.isNotEmpty && !_looksTechnical(msg)) {
+    final kind = e.statusCode != null
+        ? _kindFromStatus(e.statusCode)
+        : _inferKindFromChineseMessage(msg);
+    return UserFacingErrorInfo(kind: kind, message: msg);
+  }
+  if (e.statusCode != null) {
+    return _infoFromStatus(e.statusCode);
+  }
+  return const UserFacingErrorInfo(
+    kind: UserFacingErrorKind.generic,
+    message: '加载失败，请稍后重试',
+  );
+}
+
+UserFacingErrorKind _inferKindFromChineseMessage(String msg) {
+  if (msg.contains('超时')) return UserFacingErrorKind.timeout;
+  if (msg.contains('未配置')) return UserFacingErrorKind.notConfigured;
+  if (msg.contains('登录已过期') || msg.contains('未登录')) {
+    return UserFacingErrorKind.unauthorized;
+  }
+  if (msg.contains('频繁')) return UserFacingErrorKind.rateLimited;
+  if (msg.contains('无法') || msg.contains('连接') || msg.contains('证书')) {
+    return UserFacingErrorKind.network;
+  }
+  return UserFacingErrorKind.generic;
+}
+
 UserFacingErrorInfo _dioInfo(DioException e) {
   return switch (e.type) {
     DioExceptionType.connectionTimeout ||
@@ -198,15 +242,35 @@ UserFacingErrorInfo _dioInfo(DioException e) {
     DioExceptionType.connectionError => const UserFacingErrorInfo(
         kind: UserFacingErrorKind.network,
         message: '无法连接服务器，请检查网络与服务器地址',
-        hint: '确认电脑已联网，且 Emby 地址与端口填写正确',
+        hint: '请确认设备已联网，且服务器地址填写正确',
+      ),
+    DioExceptionType.badCertificate => const UserFacingErrorInfo(
+        kind: UserFacingErrorKind.network,
+        message: '服务器安全证书无效，无法建立连接',
+        hint: '请检查服务器安全设置或联系管理员',
       ),
     DioExceptionType.badResponse => _infoFromStatus(e.response?.statusCode),
     DioExceptionType.cancel => const UserFacingErrorInfo(
         kind: UserFacingErrorKind.cancelled,
         message: '请求已取消',
       ),
-    _ => userFacingErrorInfo(e.error ?? e),
+    _ => _dioFallbackInfo(e),
   };
+}
+
+UserFacingErrorInfo _dioFallbackInfo(DioException e) {
+  final inner = e.error;
+  if (inner != null && !identical(inner, e) && inner is! DioException) {
+    return userFacingErrorInfo(inner);
+  }
+  final msg = e.message?.trim();
+  if (msg != null && msg.isNotEmpty) {
+    return userFacingErrorInfo(msg);
+  }
+  return const UserFacingErrorInfo(
+    kind: UserFacingErrorKind.generic,
+    message: '加载失败，请稍后重试',
+  );
 }
 
 UserFacingErrorInfo _infoFromStatus(int? status) {
@@ -247,6 +311,13 @@ bool _isNotConfiguredMessage(String msg) {
   return lower.contains('not configured') ||
       lower.contains('url not configured') ||
       msg.contains('未配置');
+}
+
+bool _isNotLoggedInMessage(String msg) {
+  final lower = msg.toLowerCase().trim();
+  return lower == 'not logged in' ||
+      lower.contains('not logged in') ||
+      msg.contains('未登录');
 }
 
 bool _looksTechnical(String msg) =>

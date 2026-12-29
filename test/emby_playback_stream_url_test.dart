@@ -34,7 +34,7 @@ void main() {
       expect(info.fallbackStreamUrl, info.streamUrl);
     });
 
-    test('keeps direct CDN path when SupportsDirectPlay is true', () {
+    test('keeps direct CDN path without leaking Emby api_key when SupportsDirectPlay is true', () {
       const cdn = 'https://cdn.example.com/movie.mkv';
 
       final info = EmbyPlaybackInfo.fromResponse(
@@ -54,8 +54,28 @@ void main() {
         accessToken: 'tok',
       );
 
-      expect(info.streamUrl, '$cdn?api_key=tok');
+      expect(info.streamUrl, cdn);
       expect(info.fallbackStreamUrl, contains('/videos/$itemId/stream.m3u8'));
+      expect(info.fallbackStreamUrl, contains('api_key=tok'));
+    });
+
+    test('appends Emby api_key to Emby-hosted stream URLs', () {
+      final info = EmbyPlaybackInfo.fromResponse(
+        {
+          'MediaSources': [
+            {
+              'Id': mediaSourceId,
+              'SupportsDirectPlay': true,
+              'Path': '$server/videos/$itemId/stream.mkv',
+            },
+          ],
+        },
+        itemId: itemId,
+        serverPublicBase: server,
+        accessToken: 'tok',
+      );
+
+      expect(info.streamUrl, '$server/videos/$itemId/stream.mkv?api_key=tok');
     });
 
   });

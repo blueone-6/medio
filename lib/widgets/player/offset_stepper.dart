@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
 
+import '../../core/theme/app_colors.dart';
+import '../../core/theme/app_radius.dart';
+
 /// Offset control used by the player menus for subtitle and A/V sync.
 ///
 /// The current offset sits in the middle, flanked by a fine (±0.1 s) and a
@@ -20,16 +23,12 @@ class OffsetStepper extends StatelessWidget {
     this.zeroLabel = '已对齐',
   });
 
-  /// Alignment with the dark menu sheets the two player controls use.
-  static const _foreground = Color(0xFFE8E8E8);
-  static const _foregroundDisabled = Color(0x4DE8E8E8);
-  static const _foregroundHint = Color(0x99E8E8E8);
-  static const _buttonFill = Color(0x1AFFFFFF);
+  static const _buttonFill = Color(0x16FFFFFF);
 
   static const fineStepMs = 100;
   static const coarseStepMs = 500;
   static const _buttonWidth = 44.0;
-  static const _valueMinWidth = 84.0;
+  static const _valueMinWidth = 86.0;
 
   final int valueMs;
   final void Function(int deltaMs) onAdjust;
@@ -50,6 +49,7 @@ class OffsetStepper extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final palette = context.playerColors;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12),
       child: Center(
@@ -60,15 +60,15 @@ class OffsetStepper extends StatelessWidget {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              _stepButton('-0.5', -coarseStepMs),
+              _stepButton(palette, '-0.5', -coarseStepMs),
               const SizedBox(width: 5),
-              _stepButton('-0.1', -fineStepMs),
+              _stepButton(palette, '-0.1', -fineStepMs),
               const SizedBox(width: 8),
-              _valuePill(),
+              _valuePill(palette),
               const SizedBox(width: 8),
-              _stepButton('+0.1', fineStepMs),
+              _stepButton(palette, '+0.1', fineStepMs),
               const SizedBox(width: 5),
-              _stepButton('+0.5', coarseStepMs),
+              _stepButton(palette, '+0.5', coarseStepMs),
             ],
           ),
         ),
@@ -76,7 +76,7 @@ class OffsetStepper extends StatelessWidget {
     );
   }
 
-  Widget _stepButton(String label, int deltaMs) {
+  Widget _stepButton(PlayerColors palette, String label, int deltaMs) {
     final next = valueMs + deltaMs;
     final enabled = next >= minMs && next <= maxMs;
     final isLater = deltaMs > 0;
@@ -88,16 +88,24 @@ class OffsetStepper extends StatelessWidget {
         width: _buttonWidth,
         height: 34,
         child: Material(
-          color: _buttonFill,
-          borderRadius: BorderRadius.circular(8),
+          color: enabled ? _buttonFill : const Color(0x0AFFFFFF),
+          shape: RoundedRectangleBorder(
+            borderRadius: AppRadius.smR,
+            side: BorderSide(
+              color: enabled ? palette.hudBorder : const Color(0x0AFFFFFF),
+            ),
+          ),
+          clipBehavior: Clip.antiAlias,
           child: InkWell(
-            borderRadius: BorderRadius.circular(8),
+            borderRadius: AppRadius.smR,
             onTap: enabled ? () => onAdjust(deltaMs) : null,
             child: Center(
               child: Text(
                 label,
                 style: TextStyle(
-                  color: enabled ? _foreground : _foregroundDisabled,
+                  color: enabled
+                      ? palette.foreground
+                      : palette.foregroundFaint.withValues(alpha: 0.5),
                   fontSize: 12,
                   fontWeight: FontWeight.w600,
                   height: 1.0,
@@ -111,18 +119,29 @@ class OffsetStepper extends StatelessWidget {
     );
   }
 
-  Widget _valuePill() {
+  Widget _valuePill(PlayerColors palette) {
+    final active = valueMs != 0;
     return Semantics(
-      button: valueMs != 0,
+      button: active,
       label: '当前偏移 $valueLabel，点按归零',
       child: SizedBox(
         height: 40,
         child: Material(
-          color: _buttonFill,
-          borderRadius: BorderRadius.circular(10),
+          color: active
+              ? palette.accent.withValues(alpha: 0.14)
+              : _buttonFill,
+          shape: RoundedRectangleBorder(
+            borderRadius: AppRadius.smR,
+            side: BorderSide(
+              color: active
+                  ? palette.accent.withValues(alpha: 0.42)
+                  : palette.hudBorder,
+            ),
+          ),
+          clipBehavior: Clip.antiAlias,
           child: InkWell(
-            borderRadius: BorderRadius.circular(10),
-            onTap: valueMs == 0 ? null : onReset,
+            borderRadius: AppRadius.smR,
+            onTap: active ? onReset : null,
             child: ConstrainedBox(
               constraints: const BoxConstraints(minWidth: _valueMinWidth),
               child: Padding(
@@ -133,20 +152,22 @@ class OffsetStepper extends StatelessWidget {
                     Text(
                       valueLabel,
                       maxLines: 1,
-                      style: const TextStyle(
-                        color: _foreground,
-                        fontSize: 16,
+                      style: TextStyle(
+                        color: active ? palette.accent : palette.foreground,
+                        fontSize: 15.5,
                         fontWeight: FontWeight.w600,
                         height: 1.1,
-                        fontFeatures: [FontFeature.tabularFigures()],
+                        fontFeatures: const [FontFeature.tabularFigures()],
                       ),
                     ),
                     const SizedBox(height: 1),
                     Text(
-                      valueMs == 0 ? zeroLabel : '点此归零',
+                      active ? '点此归零' : zeroLabel,
                       maxLines: 1,
-                      style: const TextStyle(
-                        color: _foregroundHint,
+                      style: TextStyle(
+                        color: active
+                            ? palette.accent.withValues(alpha: 0.85)
+                            : palette.foregroundDim,
                         fontSize: 10,
                         height: 1.0,
                       ),

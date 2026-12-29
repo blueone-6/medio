@@ -35,6 +35,7 @@ class HomeSectionHeader extends StatelessWidget {
         AppTextStyles.sectionTitle(context).copyWith(
           fontSize: HomeLayout.sectionTitleFontSize,
           height: HomeLayout.sectionTitleLineHeight,
+          fontWeight: FontWeight.w700,
           letterSpacing: HomeLayout.sectionTitleLetterSpacing,
           color: cs.onSurface,
         );
@@ -56,17 +57,6 @@ class HomeSectionHeader extends StatelessWidget {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
-        // Sharp accent marker — one small gold mark gives every shelf a spine
-        // and a consistent identity (kept tiny: accent budget stays far under 10%).
-        Container(
-          width: 3,
-          height: 18,
-          margin: const EdgeInsets.only(right: 12),
-          decoration: BoxDecoration(
-            color: cs.primary,
-            borderRadius: AppRadius.xsR,
-          ),
-        ),
         Expanded(child: titleWidget),
         if (trailing != null)
           trailing!
@@ -116,28 +106,27 @@ class _SectionTrailingLinkState extends State<_SectionTrailingLink> {
     return Semantics(
       button: true,
       label: widget.label,
-      child: Focus(
-        onFocusChange: (f) => setState(() => _focused = f),
-        child: MouseRegion(
-          onEnter: (_) => setState(() => _hovered = true),
-          onExit: (_) => setState(() => _hovered = false),
-          child: Material(
-            color: Colors.transparent,
-            child: InkWell(
-              onTap: widget.onTap,
-              borderRadius: AppRadius.smR,
-              hoverColor: cs.onSurface.withValues(alpha: 0.05),
-              focusColor: cs.primary.withValues(alpha: 0.08),
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  borderRadius: AppRadius.smR,
-                  border: _focused
-                      ? Border.all(
-                          color: cs.primary.withValues(alpha: 0.55),
-                          width: 2,
-                        )
-                      : null,
-                ),
+      child: MouseRegion(
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: widget.onTap,
+            onFocusChange: (f) => setState(() => _focused = f),
+            borderRadius: AppRadius.smR,
+            hoverColor: cs.onSurface.withValues(alpha: 0.05),
+            focusColor: cs.primary.withValues(alpha: 0.08),
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                borderRadius: AppRadius.smR,
+                border: _focused
+                    ? Border.all(
+                        color: cs.primary.withValues(alpha: 0.55),
+                        width: 2,
+                      )
+                    : null,
+              ),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
                   child: Row(
@@ -152,7 +141,6 @@ class _SectionTrailingLinkState extends State<_SectionTrailingLink> {
             ),
           ),
         ),
-      ),
-    );
+      );
   }
 }

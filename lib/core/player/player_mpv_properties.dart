@@ -30,4 +30,23 @@ extension PlayerMpvProperties on Player {
       return null;
     }
   }
+
+  /// Seeks to [target], using fast keyframe seeking by default (`hr-seek=no`)
+  /// and temporarily opting into exact seeking when [exact] is true (e.g. for
+  /// small `< 15s` arrow nudges so they never snap back to the prior keyframe).
+  Future<void> seekWithPrecision(
+    Duration target, {
+    required bool exact,
+  }) async {
+    if (!exact || kIsWeb || platform is! native.NativePlayer) {
+      await seek(target);
+      return;
+    }
+    await setMpvProperty('hr-seek', 'yes');
+    try {
+      await seek(target);
+    } finally {
+      await setMpvProperty('hr-seek', 'no');
+    }
+  }
 }

@@ -153,17 +153,11 @@ int _recommendPriorityCompare(
   return rb.compareTo(ra);
 }
 
-Future<Set<String>> _recommendExcludeKeys(Ref ref) async {
-  final resume = await ref.watch(embyResumeProvider.future);
-  return _resumeExcludeKeys(resume);
-}
-
-Future<List<String>> _recommendSeeds(Ref ref) async {
-  final history = ref.watch(playHistoryServiceProvider);
-  var seeds = history.recentMediaLevelIds(limit: _maxSeeds);
-  if (seeds.isNotEmpty) return seeds;
-
-  final resume = await ref.watch(embyResumeProvider.future);
+List<String> _recommendSeedsFrom(
+  List<String> historyIds,
+  List<EmbyMediaItem> resume,
+) {
+  if (historyIds.isNotEmpty) return historyIds;
   return [
     for (final m in resume.take(3))
       if (m.type == 'Episode')
@@ -179,24 +173,40 @@ class HomeRecommendationNotifier extends AsyncNotifier<List<EmbyMediaItem>> {
   Future<List<EmbyMediaItem>> build() => _load();
 
   Future<List<EmbyMediaItem>> _load() async {
-    final exclude = await _recommendExcludeKeys(ref);
+    var cancelled = false;
+    ref.onDispose(() => cancelled = true);
+
+    // Watch all dependencies synchronously before the first await so Riverpod
+    // tracks them reliably and never hits an unmounted ref mid-load.
+    final emby = ref.watch(embyServiceProvider);
     final recentWindow = Duration(
-      days: ref.read(settingsServiceProvider).recentAddedWindowDays,
+      days: ref.watch(settingsServiceProvider).recentAddedWindowDays,
     );
-    final emby = ref.read(embyServiceProvider);
+    final historyIds =
+        ref.watch(playHistoryServiceProvider).recentMediaLevelIds(limit: _maxSeeds);
+    final resumeFuture = ref.watch(embyResumeProvider.future);
+    final latestFuture = ref.watch(embyLatestProvider.future);
+
+    final resume = await resumeFuture;
+    if (cancelled) return const [];
+    final exclude = _resumeExcludeKeys(resume);
 
     // 预取最近入库的分集，建立「有新集数的剧集」集合；这是识别老剧新集的关键。
     Set<String> recentSeriesIds = {};
     try {
       final latestEpisodes = await emby.getLatestEpisodes(limit: 50);
+      if (cancelled) return const [];
       recentSeriesIds = _recentEpisodeSeriesIds(latestEpisodes, recentWindow);
     } catch (_) {}
 
     List<EmbyMediaItem> collected = [];
+    List<EmbyMediaItem>? cachedLatest;
 
     // Phase 1 — fast path (usually warm from home Latest).
     try {
-      final latest = await ref.read(embyLatestProvider.future);
+      final latest = await latestFuture;
+      if (cancelled) return const [];
+      cachedLatest = latest;
       final quick = _mergeRecommendItems(
         latest,
         exclude,
@@ -211,12 +221,15 @@ class HomeRecommendationNotifier extends AsyncNotifier<List<EmbyMediaItem>> {
       }
     } catch (_) {}
 
+    if (cancelled) return const [];
+
     // Phase 2 — personalized similar items.
-    final seeds = await _recommendSeeds(ref);
+    final seeds = _recommendSeedsFrom(historyIds, resume);
     if (seeds.isNotEmpty) {
       final similarBatches = await Future.wait(
         seeds.map((id) => emby.getSimilarItems(id, limit: _similarPerSeed)),
       );
+      if (cancelled) return const [];
       for (final batch in similarBatches) {
         collected.addAll(batch);
       }
@@ -231,7 +244,8 @@ class HomeRecommendationNotifier extends AsyncNotifier<List<EmbyMediaItem>> {
 
     if (result.length < _targetCount) {
       try {
-        final latest = await ref.read(embyLatestProvider.future);
+        final latest = cachedLatest ?? await latestFuture;
+        if (cancelled) return const [];
         collected = [...collected, ...latest];
         result = _mergeRecommendItems(
           collected,

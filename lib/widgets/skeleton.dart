@@ -36,6 +36,7 @@ class Skeleton extends StatefulWidget {
 class _SkeletonState extends State<Skeleton>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
+  bool _animate = true;
 
   @override
   void initState() {
@@ -43,7 +44,21 @@ class _SkeletonState extends State<Skeleton>
     _controller = AnimationController(
       vsync: this,
       duration: AppMotion.shimmer,
-    )..repeat();
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final enabled = AppMotion.animationsEnabled(context);
+    if (enabled != _animate || (enabled && !_controller.isAnimating)) {
+      _animate = enabled;
+      if (_animate) {
+        _controller.repeat();
+      } else {
+        _controller.stop();
+      }
+    }
   }
 
   @override
@@ -55,6 +70,18 @@ class _SkeletonState extends State<Skeleton>
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
+    if (!_animate) {
+      return Container(
+        width: widget.width,
+        height: widget.height,
+        decoration: BoxDecoration(
+          color: colors.skeletonBase,
+          shape: widget.shape,
+          borderRadius:
+              widget.shape == BoxShape.circle ? null : widget.borderRadius,
+        ),
+      );
+    }
     return RepaintBoundary(
       child: AnimatedBuilder(
         animation: _controller,
@@ -102,12 +129,13 @@ class PosterSkeleton extends StatelessWidget {
   /// Match [HomeLayout.recommendCaptionHeight] for homepage recommend grids.
   final bool homeRecommendCaption;
 
-  double get _titleBlockHeight => homeRecommendCaption
-      ? HomeLayout.recommendCaptionHeight
+  double _titleBlockHeight(TextScaler textScaler) => homeRecommendCaption
+      ? HomeLayout.recommendCaptionHeightFor(textScaler)
       : 6.0 + 12.0 + 4.0 + 10.0;
 
   @override
   Widget build(BuildContext context) {
+    final textScaler = MediaQuery.textScalerOf(context);
     return LayoutBuilder(
       builder: (context, constraints) {
         const poster = Skeleton(borderRadius: AppRadius.mdR);
@@ -118,22 +146,32 @@ class PosterSkeleton extends StatelessWidget {
         final titleLines = homeRecommendCaption
             ? [
                 const SizedBox(height: HomeLayout.posterTitleGap),
-                const Skeleton(
-                  height: HomeLayout.posterTitleFontSize *
-                      HomeLayout.posterTitleLineHeight,
+                Skeleton(
+                  height: (textScaler.scale(HomeLayout.posterTitleFontSize) *
+                              HomeLayout.posterTitleLineHeight -
+                          2)
+                      .clamp(10.0, 36.0),
                   borderRadius: AppRadius.xsR,
                 ),
-                const Skeleton(
-                  height: HomeLayout.posterSubtitleFontSize *
-                      HomeLayout.posterSubtitleLineHeight,
-                  borderRadius: AppRadius.xsR,
+                const SizedBox(height: HomeLayout.posterTitleSubtitleGap + 2),
+                FractionallySizedBox(
+                  alignment: Alignment.centerLeft,
+                  widthFactor: 0.65,
+                  child: Skeleton(
+                    height:
+                        (textScaler.scale(HomeLayout.posterSubtitleFontSize) *
+                                    HomeLayout.posterSubtitleLineHeight -
+                                2)
+                            .clamp(8.0, 28.0),
+                    borderRadius: AppRadius.xsR,
+                  ),
                 ),
               ]
-            : [
-                const SizedBox(height: 6),
-                const Skeleton(height: 12, borderRadius: AppRadius.xsR),
-                const SizedBox(height: 4),
-                const FractionallySizedBox(
+            : const [
+                SizedBox(height: 6),
+                Skeleton(height: 12, borderRadius: AppRadius.xsR),
+                SizedBox(height: 4),
+                FractionallySizedBox(
                   alignment: Alignment.centerLeft,
                   widthFactor: 0.6,
                   child: Skeleton(height: 10, borderRadius: AppRadius.xsR),
@@ -141,8 +179,8 @@ class PosterSkeleton extends StatelessWidget {
               ];
 
         if (constraints.hasBoundedHeight) {
-          final posterH =
-              (constraints.maxHeight - _titleBlockHeight).clamp(0.0, double.infinity);
+          final posterH = (constraints.maxHeight - _titleBlockHeight(textScaler))
+              .clamp(0.0, double.infinity);
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             mainAxisSize: MainAxisSize.min,

@@ -89,7 +89,7 @@ void main() {
       expect(noDefault.preferredSubtitle, isNull);
     });
 
-    test('preferredExoTextSubtitle skips PGS default and prefers SRT', () {
+    test('preferredExoTextSubtitle skips PGS/embedded streams and prefers external SRT', () {
       const itemId = 'item-guid';
       const mediaSourceId = 'ms-guid';
       const server = 'http://192.168.1.10:8096';
@@ -113,6 +113,7 @@ void main() {
                 'Codec': 'subrip',
                 'Language': 'chi',
                 'DisplayTitle': '简体中文',
+                'IsExternal': true,
               },
               {
                 'Type': 'Subtitle',
@@ -120,6 +121,7 @@ void main() {
                 'Codec': 'ass',
                 'Language': 'eng',
                 'Title': 'English ASS',
+                'IsExternal': true,
               },
             ],
           },
@@ -144,9 +146,34 @@ void main() {
       expect(ass.exoStreamFormat, 'srt');
       expect(ass.exoStreamUrl, contains('/Subtitles/3/Stream.srt'));
       expect(ass.exoStreamUrl, isNot(contains('Stream.ass')));
+
+      // Embedded text subtitles must NOT be returned for server-side API extraction.
+      final embeddedOnly = EmbyPlaybackInfo.fromResponse(
+        {
+          'MediaSources': [
+            {
+              'Id': mediaSourceId,
+              'Path': 'https://cdn.example.com/movie.mkv',
+              'MediaStreams': [
+                {
+                  'Type': 'Subtitle',
+                  'Index': 2,
+                  'Codec': 'subrip',
+                  'Language': 'chi',
+                  'IsExternal': false,
+                },
+              ],
+            },
+          ],
+        },
+        itemId: itemId,
+        serverPublicBase: server,
+        accessToken: 'tok',
+      );
+      expect(embeddedOnly.preferredExoTextSubtitle, isNull);
     });
 
-    test('resolvePlaybackStreamUrl proxies strm redirect on fresh play', () {
+    test('resolvePlaybackStreamUrl proxies moviepilot strm on fresh play', () {
       const itemId = '2465';
       const mediaSourceId = 'mediasource_2465';
       const server = 'https://media.example.com';
@@ -155,7 +182,7 @@ void main() {
         playSessionId: 'session-1',
         mediaSourceId: mediaSourceId,
         streamUrl:
-            'http://strm-proxy:3000/api/v1/redirect_url?pickcode=abc&api_key=tok',
+            'http://moviepilot:3000/api/v1/plugin/P115StrmHelper/redirect_url?pickcode=abc&api_key=tok',
       );
 
       final url = resolvePlaybackStreamUrl(
@@ -171,10 +198,10 @@ void main() {
       expect(url, contains('Static=true'));
       expect(url, contains('X-Emby-Token=tok'));
       expect(url, isNot(contains('PlaySessionId')));
-      expect(url, isNot(contains('strm-proxy')));
+      expect(url, isNot(contains('moviepilot')));
     });
 
-    test('resolvePlaybackStreamUrl proxies strm redirect on resume without stream ticks', () {
+    test('resolvePlaybackStreamUrl proxies moviepilot strm on resume without stream ticks', () {
       const itemId = '2465';
       const mediaSourceId = 'mediasource_2465';
       const server = 'https://media.example.com';
@@ -184,7 +211,7 @@ void main() {
         playSessionId: 'session-1',
         mediaSourceId: mediaSourceId,
         streamUrl:
-            'http://strm-proxy:3000/api/v1/redirect_url?pickcode=abc',
+            'http://moviepilot:3000/api/v1/plugin/P115StrmHelper/redirect_url?pickcode=abc',
       );
 
       final url = resolvePlaybackStreamUrl(
@@ -199,7 +226,7 @@ void main() {
       expect(url, contains('Static=true'));
       expect(url, isNot(contains('StartTimeTicks')));
       expect(url, isNot(contains('PlaySessionId')));
-      expect(url, isNot(contains('strm-proxy')));
+      expect(url, isNot(contains('moviepilot')));
     });
 
     test('strmViaEmbyStream marks Emby stream entry for P115 strm', () {
@@ -267,13 +294,13 @@ void main() {
       expect(url, contains('api_key=tok'));
     });
 
-    test('playbackSourcesNeedStreamProxy detects strm redirect Path', () {
+    test('playbackSourcesNeedStreamProxy detects moviepilot Path', () {
       final json = {
         'MediaSources': [
           {
             'Id': 'mediasource_2465',
             'Path':
-                'http://strm-proxy:3000/api/v1/redirect_url?pickcode=abc',
+                'http://moviepilot:3000/api/v1/plugin/P115StrmHelper/redirect_url?pickcode=abc',
             'DirectStreamUrl':
                 '/videos/2465/stream?MediaSourceId=mediasource_2465&Static=true&StartTimeTicks=4036399835',
           },
@@ -391,6 +418,48 @@ void main() {
       expect(merged.streamUrl, 'http://server/Videos/123/stream');
       expect(merged.runTimeTicks, 14300000000);
       expect(merged.strmViaEmbyStream, isTrue);
+    });
+
+    test('hasResolvedMediaStreams distinguishes probed subtitle-free items from unprobed strm', () {
+      const server = 'http://emby.local:8095';
+      final probedNoSubs = EmbyPlaybackInfo.fromResponse(
+        {
+          'PlaySessionId': 'ps-probed',
+          'MediaSources': [
+            {
+              'Id': 'ms-1',
+              'Path': 'http://openlist:5244/d/115/anime.mp4',
+              'MediaStreams': [
+                {'Type': 'Video', 'Index': 0, 'Codec': 'hevc'},
+                {'Type': 'Audio', 'Index': 1, 'Codec': 'aac'},
+              ],
+            },
+          ],
+        },
+        itemId: '100',
+        serverPublicBase: server,
+        accessToken: 'tok',
+      );
+      expect(probedNoSubs.subtitles, isEmpty);
+      expect(probedNoSubs.hasResolvedMediaStreams, isTrue);
+
+      final unprobed = EmbyPlaybackInfo.fromResponse(
+        {
+          'PlaySessionId': 'ps-cold',
+          'MediaSources': [
+            {
+              'Id': 'ms-2',
+              'Path': 'http://openlist:5244/d/115/cold.mp4',
+              'MediaStreams': <Map<String, dynamic>>[],
+            },
+          ],
+        },
+        itemId: '101',
+        serverPublicBase: server,
+        accessToken: 'tok',
+      );
+      expect(unprobed.subtitles, isEmpty);
+      expect(unprobed.hasResolvedMediaStreams, isFalse);
     });
   });
 }

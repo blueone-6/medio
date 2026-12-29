@@ -58,7 +58,7 @@ class TvExoPlayerPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Activi
         methodChannel = null
         eventChannel?.setStreamHandler(null)
         eventChannel = null
-        bridge?.dispose()
+        bridge?.disposeAll()
         bridge = null
     }
 
@@ -118,7 +118,7 @@ class TvExoPlayerPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Activi
             }
             "setPlaybackSpeed" -> {
                 val speed = call.argument<Double>("speed") ?: 1.0
-                b.setPlaybackSpeed(speed)
+                b.setPlaybackSpeed(speed, call.argument<Number>("sessionId")?.toInt() ?: 0)
                 result.success(null)
             }
             "setVolume" -> {
@@ -161,7 +161,26 @@ class TvExoPlayerPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Activi
                 result.success(null)
             }
             "getResizeMode" -> result.success(b.getResizeMode())
+            "setSubtitleStyle" -> {
+                val outlineWidth = (call.argument<Number>("outlineWidth")?.toFloat() ?: 2f)
+                val shadowOpacity = (call.argument<Number>("shadowOpacity")?.toFloat() ?: 0.75f)
+                val backgroundOpacity =
+                    (call.argument<Number>("backgroundOpacity")?.toFloat() ?: 0f)
+                val bottomOffset = (call.argument<Number>("bottomOffset")?.toFloat() ?: 0f)
+                val bold = call.argument<Boolean>("bold") == true
+                val fontScale = (call.argument<Number>("fontScale")?.toFloat() ?: 1f)
+                b.setSubtitleStyle(
+                    outlineWidth = outlineWidth,
+                    shadowOpacity = shadowOpacity,
+                    backgroundOpacity = backgroundOpacity,
+                    bottomOffsetDp = bottomOffset,
+                    bold = bold,
+                    fontScale = fontScale,
+                )
+                result.success(null)
+            }
             "getTracks" -> result.success(b.getTracks())
+            "getVideoDecoderCapabilities" -> result.success(b.getVideoDecoderCapabilities())
             "selectAudioTrack" -> {
                 b.selectAudioTrack(
                     call.argument<String>("id"),

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
@@ -15,9 +16,15 @@ import '../core/logging/app_log.dart';
 import '../core/logging/perf.dart';
 import '../core/player/apply_emby_subtitle.dart';
 import '../core/player/bogus_position_guard.dart';
+import '../core/player/chapter_timeline.dart';
+import '../core/player/cold_start_gate.dart';
+import '../core/player/danmaku/danmaku_session_controller.dart';
+import '../core/player/mini_window_geometry.dart';
 import '../core/player/seek_step.dart';
 import '../core/player/seek_verification.dart';
+import '../core/player/skip_intro_outro.dart';
 import '../core/player/stall_classification.dart';
+import '../core/player/subtitle_style_config.dart';
 import '../core/player/player_subtitle_visibility.dart';
 import '../core/player/select_embedded_subtitle.dart';
 import '../core/player/subtitle_switch_queue.dart';
@@ -26,6 +33,7 @@ import '../core/player/subtitle_mpv_probe.dart';
 import '../core/player/player_subtitle_position.dart';
 import '../core/player/episode_navigation.dart';
 import '../core/player/playback_resume.dart';
+import '../core/player/playback_prewarm.dart';
 import '../core/player/reopen_backoff.dart';
 import '../core/player/player_codec_error.dart';
 import '../core/player/player_av_sync.dart';
@@ -43,11 +51,14 @@ import '../core/player/player_mpv_properties.dart';
 import '../core/player/external_cdn_headers.dart';
 import '../core/player/netdisk_transport.dart';
 import '../core/player/netdisk_types.dart';
+import '../integrations/mp_facade.dart';
 import '../models/emby/emby_media_item.dart';
 import '../models/emby/emby_playback_info.dart';
 import '../models/emby/emby_subtitle_option.dart';
 import '../core/layout/platform_layout.dart';
+import '../core/theme/app_colors.dart';
 import '../platform/desktop_fullscreen.dart';
+import '../platform/desktop_mini_window.dart';
 import '../providers/settings_provider.dart';
 import '../providers/emby_provider.dart';
 import '../services/emby_service.dart';
@@ -55,11 +66,19 @@ import '../services/playback_preferences_service.dart';
 import '../utils/player_route.dart';
 import '../widgets/error_view.dart';
 import '../widgets/loading_indicator.dart';
+import '../widgets/player/buffering_indicator.dart';
+import '../widgets/player/danmaku_overlay.dart';
+import '../widgets/player/mini_window_overlay.dart';
+import '../widgets/player/subtitle_style_sheet.dart';
+import '../widgets/player/next_episode_card.dart';
 import '../widgets/player/player_controls.dart';
 import '../widgets/player/player_episode_panel.dart';
+import '../widgets/player/player_hud_surface.dart';
 import '../widgets/player/player_top_info.dart';
 import '../widgets/player/player_gesture.dart';
 import '../widgets/player/player_subtitle_style.dart';
+import '../widgets/player/skip_intro_pill.dart';
+import '../widgets/player/skip_settings_sheet.dart';
 
 class PlayerScreen extends ConsumerStatefulWidget {
   const PlayerScreen({
@@ -81,7 +100,7 @@ class PlayerScreen extends ConsumerStatefulWidget {
 }
 
 class _PlayerScreenState extends ConsumerState<PlayerScreen>
-    with WidgetsBindingObserver {
+    with WidgetsBindingObserver, BufferingFeedbackMixin<PlayerScreen> {
   static const _chromeHideDelay = Duration(seconds: 4);
 
   /// Carries landscape preference across [context.replace] when switching episodes.
@@ -124,6 +143,35 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   EmbyMediaItem? _nextEpisode;
   Timer? _nextEpCountdownTimer;
   int _nextEpCountdown = 5;
+  int _nextEpCountdownTotal = 5;
+  bool _nextEpIsEarlyOutro = false;
+  bool _nextEpCardDismissed = false;
+  bool _nextEpWarmRequested = false;
+
+  /// Intro / outro skip state.
+  SeriesSkipConfig _seriesSkipConfig = const SeriesSkipConfig();
+  SkipIntroWindow? _introWindow;
+  ({Duration triggerAt, bool isEarlyOutro})? _outroTrigger;
+  Duration? _lastSkipResolvedDuration;
+  bool _introPillVisible = false;
+  bool _introPillDismissed = false;
+  bool _introAutoSkipped = false;
+  bool _skipToastVisible = false;
+  Duration? _skipToastUndoTarget;
+  Timer? _skipToastTimer;
+  bool _resumingMidEpisode = false;
+
+  /// Danmaku session coordinator (DandanPlay auto-match + restrained overlay).
+  late final DanmakuSessionController _danmaku;
+
+  /// WYSIWYG subtitle appearance state.
+  late double _subtitleFontSize;
+  late SubtitleStyleConfig _subtitleStyleConfig;
+
+  /// Windows / desktop always-on-top mini-window state.
+  bool _isMiniWindow = false;
+  bool _miniWindowBusy = false;
+  DesktopWindowSnapshot? _miniWindowSnapshot;
 
   /// Episode navigation state.
   final ValueNotifier<bool> _episodeListOpenNotifier =
@@ -141,6 +189,14 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   /// needs the intended target to reject that transient jump.
   Duration? _lastUserSeekTarget;
   DateTime? _lastUserSeekAt;
+
+  /// Active desktop seek perf span (`player_seek`) and the first position
+  /// observed near the seek target, used to confirm keyframe-seek advancement
+  /// and dismiss the buffering pill as soon as playback resumes.
+  PerfSpan? _seekPerfSpan;
+  Duration? _seekLandedAnchor;
+  bool _seekKeyframeAdvanced = false;
+  static const _shortExactSeekThreshold = Duration(seconds: 15);
 
   /// Deadline until which a near-end "completion" is treated as the spurious
   /// EOF that follows a subtitle switch on a strm-over-CDN MKV, while the
@@ -237,6 +293,20 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   static const _stallDelay = Duration(seconds: 5);
   static const _stallThreshold = Duration(milliseconds: 100);
 
+  /// Progress past the first-frame position that proves decoding continued.
+  static const _startupAdvance = Duration(seconds: 1);
+
+  /// How long a fresh open may sit at its first-frame position (cold CDN /
+  /// first byte-range fetch) before the stall detector is allowed to re-open.
+  static const _coldStartGrace = Duration(seconds: 20);
+
+  /// Position and wall-clock time of the first frame on a fresh (non-resume)
+  /// open. Until the position advances past it by [_startupAdvance], the 5 s
+  /// stall check must not re-open: mpv echoes its first `time-pos` (~1.4 s)
+  /// while the demuxer is still resolving the first byte range. Cleared once
+  /// playback advances, a user seeks, or the grace expires.
+  ({Duration pos, DateTime at})? _coldStartGate;
+
   /// Stall recovery retry counter. Limits how many times we re-bootstrap
   /// after a CDN stall before giving up and surfacing an error. Each recovery
   /// re-resolves the CDN URL, so a transient stall is fixed by attempt 1-2;
@@ -244,11 +314,27 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   static const _maxStallRecoveryAttempts = 2;
   int _stallRecoveryAttempts = 0;
 
+  /// True while [_runStallRecovery] is re-opening the stream. Guards against a
+  /// second concurrent recovery (e.g. two user seeks in a row each tripping the
+  /// seek verification / stall detector) racing the in-flight stop→open cycle.
+  bool _stallRecoveryInProgress = false;
+
   /// True while playback is paused because the app paused it on the user's
   /// behalf (play/pause toggle, app backgrounding). The stall detector uses it
   /// to tell a deliberate pause apart from a silent CDN stall, which also
   /// leaves mpv in a paused-like (not playing, not buffering) state.
   bool _userPaused = false;
+
+  /// Player-state subscriptions driving the in-player buffering pill.
+  ///
+  /// mpv's own `buffering` flag only covers cache underruns. A seek resolving
+  /// on a cold CDN can pin `time-pos` at the target with the cache flag already
+  /// healthy (production: 6 s pinned, `buffering=false`), which looks frozen to
+  /// the viewer — so the pill also listens to the position stream and treats a
+  /// seek that has not advanced past its target as "waiting".
+  StreamSubscription<bool>? _bufferingSub;
+  StreamSubscription<Duration>? _positionFeedbackSub;
+  bool _bufferingFeedbackWaiting = false;
 
   /// Consecutive failed recovery re-opens. Drives the backoff between
   /// `stop()` and the next open: rapid re-opens against the same CDN URL
@@ -264,12 +350,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   Timer? _userSeekVerificationTimer;
   static const _userSeekVerificationDelay = Duration(seconds: 5);
   static const _userSeekVerificationTolerance = Duration(seconds: 2);
-
-  /// While mpv is still buffering at verification time (cold CDN cue fetches
-  /// can exceed the base delay), the check is extended instead of triggering a
-  /// full stream re-open — the latter is slower than letting mpv finish.
-  int _userSeekVerificationExtensions = 0;
-  static const _maxUserSeekVerificationExtensions = 2;
 
   /// Set when retry/error aborts an in-flight bootstrap.
   bool _bootstrapCancelled = false;
@@ -366,7 +446,28 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     final playerSvc = ref.read(playerServiceProvider);
     playerSvc.disposePlayer();
     _player = playerSvc.player;
+    final initialSettings = ref.read(settingsServiceProvider);
+    // On desktop, create VideoController immediately so ANGLE/D3D GPU texture
+    // initialization (~300ms) overlaps with PlaybackInfo + 307 CDN resolution
+    // instead of running serially after PlaybackInfo lands.
+    if (!isAndroidMobileUi) {
+      _controller = VideoController(
+        _player,
+        configuration: videoControllerConfiguration(
+          hardwareDecoding: initialSettings.hardwareDecoding,
+          onEmulator: false,
+        ),
+      );
+    }
+    _subtitleFontSize = initialSettings.subtitleFontSize;
+    _subtitleStyleConfig = initialSettings.subtitleStyleConfig;
+    _danmaku = DanmakuSessionController(
+      settings: initialSettings,
+      service: ref.read(danmakuServiceProvider),
+    );
+    unawaited(_applyMpvSubtitleStyle());
     _bindPlayerErrorListener();
+    _bindBufferingFeedback();
     unawaited(_bootstrap());
     if (isAndroidMobileUi) {
       unawaited(
@@ -510,14 +611,18 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
   /// If [pos] is an implausible jump to ≈duration — i.e. the last confirmed
   /// mid-file position was not near the end, yet [pos] is at/near the end far
-  /// faster than real (≈1x) playback could have covered that content distance —
-  /// returns that confirmed position as the recovery target. Returns null when
-  /// the position is a plausible result of actual playback.
+  /// faster than the current playback rate could have covered that content
+  /// distance — returns that confirmed position as the recovery target.
+  /// Returns null when the position is a plausible result of actual playback.
   ///
-  /// Real playback covers ~1x, so wall-time ≈ content-time; a spurious EOF
-  /// (CDN byte-range failure during resume/open) has wall-time << content-time.
-  /// Requiring a >10s content gap keeps the genuine end-of-movie case (last
-  /// confirmed position within seconds of the end) from being misread.
+  /// The rate matters: the confirmed position stops refreshing inside the
+  /// near-end window (it must not latch a bogus EOF), so a 1x assumption would
+  /// mistake the last ~8% of every 1.25x+ session for a spurious jump and pin
+  /// the progress bar (and Emby progress) there until the end.
+  ///
+  /// A spurious EOF (CDN byte-range failure during resume/open) still has
+  /// wall-time << content-time even at the fastest offered rate, so passing the
+  /// live rate keeps that detection intact.
   Duration? _implausibleEndJumpTarget(Duration pos, Duration dur) {
     final userSeekTarget = _lastUserSeekTarget;
     final userSeekAt = _lastUserSeekAt;
@@ -532,6 +637,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       userSeekAge: userSeekAt == null
           ? null
           : DateTime.now().difference(userSeekAt),
+      playbackRate: _player.state.rate,
     );
   }
 
@@ -653,12 +759,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   }
 
   /// Detects playback stalls where position stops advancing (e.g. CDN stream
-  /// stalled after initial buffer, or seek target unreachable). Runs as a
-  /// continuous monitor: every [_stallDelay], checks if position has advanced
-  /// from the base. If not, distinguishes CDN stall from user pause via
-  /// [PlayerState.buffering]:
-  /// - CDN stall: mpv's cache is empty → buffering=true → trigger recovery
-  /// - User pause: cache is healthy → buffering=false → re-arm, no recovery
+  /// stalled after initial buffer, or a seek target that cannot be reached).
+  /// Runs as a continuous monitor: every [_stallDelay], checks if position has
+  /// advanced from the base. A delivered pause (play/pause, backgrounding) is
+  /// authoritative; a pending seek/resume that is still resolving on a cold
+  /// byte range (see [_pendingSeekContext]) is given its resolution grace
+  /// before recovery. Anything else that froze is treated as a CDN stall.
   void _installStallDetector() {
     _stallCheckTimer?.cancel();
     var basePos = _player.state.position;
@@ -741,6 +847,37 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         unawaited(_handlePlaybackStall());
         return;
       }
+      // A fresh open can sit at its first-frame position while the demuxer
+      // resolves the first byte range (netdisk strm redirect chains routinely
+      // take longer than the 5 s stall window). mpv already published that
+      // position, so the loading mask is gone and the detector would re-open a
+      // stream that is merely warming up — the production "起播后马上重连".
+      // Wait for real advancement, bounded by the cold-start grace.
+      final coldStart = _coldStartGate;
+      if (coldStart != null) {
+        final sinceFirstFrame = DateTime.now().difference(coldStart.at);
+        final verdict = inspectColdStartGate(
+          pos: pos,
+          firstFramePos: coldStart.pos,
+          elapsedSinceFirstFrame: sinceFirstFrame,
+          startupAdvance: _startupAdvance,
+          grace: _coldStartGrace,
+        );
+        if (verdict == ColdStartVerdict.warmingUp) {
+          AppLog.instance.d(
+            'Player',
+            'stall detector: playback has not advanced past its first frame '
+                '(pos=${pos.inMilliseconds}ms '
+                'firstFrame=${coldStart.pos.inMilliseconds}ms '
+                'elapsed=${sinceFirstFrame.inSeconds}s '
+                'buffering=${_player.state.buffering}) - deferring recovery',
+          );
+          _installStallDetector();
+          return;
+        }
+        _coldStartGate = null;
+      }
+
       final advance = pos - basePos;
 
       final kind = classifyStalledPlayback(
@@ -774,6 +911,36 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         return;
       }
 
+      // A seek — the user's slider/arrow seek, or the resume seek applied by
+      // the last open/re-open — may still be resolving on a cold CDN byte
+      // range. mpv echoes the seek target as `time-pos` immediately, so a
+      // position pinned at the target with no advance is indistinguishable
+      // from a stall unless the pending seek context is consulted. Defer to
+      // the seek-resolution verdict while it is still resolving; a freeze
+      // after the position already advanced past the target still recovers.
+      final pendingSeek = _pendingSeekContext();
+      if (pendingSeek != null) {
+        final sinceSeek = DateTime.now().difference(pendingSeek.at);
+        final seekVerdict = verifySeekResolution(
+          pos: pos,
+          target: pendingSeek.target,
+          elapsedSinceSeek: sinceSeek,
+          buffering: _player.state.buffering,
+          tolerance: _userSeekVerificationTolerance,
+        );
+        if (seekVerdict == SeekResolutionVerdict.keepWaiting) {
+          AppLog.instance.d(
+            'Player',
+            'stall detector: seek still resolving '
+            '(pos=${pos.inSeconds}s target=${pendingSeek.target.inSeconds}s '
+            'elapsed=${sinceSeek.inSeconds}s '
+            'buffering=${_player.state.buffering}) - deferring recovery',
+          );
+          _installStallDetector();
+          return;
+        }
+      }
+
       AppLog.instance.w(
         'Player',
         'stall detected: pos=${pos.inMilliseconds}ms '
@@ -792,6 +959,21 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     _stallCheckTimer = null;
   }
 
+  /// Records the first-frame position of a fresh open so the stall detector can
+  /// tell a cold-start buffer apart from a genuine freeze.
+  ///
+  /// Resume opens (and opens whose first frame only arrived via the safety
+  /// timeout) are skipped: the former is covered by [_pendingSeekContext], the
+  /// latter has no confirmed frame to compare against.
+  void _captureColdStartGate({Duration? resumeAt, required String reason}) {
+    if (reason == 'timeout' ||
+        (resumeAt != null && resumeAt > Duration.zero)) {
+      _coldStartGate = null;
+      return;
+    }
+    _coldStartGate = (pos: _player.state.position, at: DateTime.now());
+  }
+
   void _cancelUserSeekVerification() {
     _userSeekVerificationTimer?.cancel();
     _userSeekVerificationTimer = null;
@@ -799,72 +981,69 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
   void _scheduleUserSeekVerification(Duration target) {
     _cancelUserSeekVerification();
-    _userSeekVerificationExtensions = 0;
     _userSeekVerificationTimer = Timer(_userSeekVerificationDelay, () {
-      if (!mounted || _leavingPlayer || _error != null) return;
-      _userSeekVerificationTimer = null;
-
-      final pos = _effectivePlaybackPosition() ?? _player.state.position;
-      if ((pos - target).abs() <= _userSeekVerificationTolerance) return;
-
-      // Still buffering (cold CDN byte-range fetch for the seek target) —
-      // give mpv more time instead of the disruptive re-open below.
-      if (_player.state.buffering &&
-          _userSeekVerificationExtensions < _maxUserSeekVerificationExtensions) {
-        _userSeekVerificationExtensions++;
-        AppLog.instance.d(
-          'Player',
-          'user seek still buffering '
-          '(pos=${pos.inSeconds}s target=${target.inSeconds}s, '
-          'extension=$_userSeekVerificationExtensions) - waiting',
-        );
-        _userSeekVerificationTimer = Timer(_userSeekVerificationDelay, () {
-          if (!mounted || _leavingPlayer || _error != null) return;
-          _userSeekVerificationTimer = null;
-          _verifyUserSeekLanded(target);
-        });
-        return;
-      }
-      _verifyUserSeekLanded(target);
+      _verifyUserSeek(target);
     });
   }
 
-  void _verifyUserSeekLanded(Duration target) {
+  /// Re-checks a user seek until it lands or is declared stuck.
+  ///
+  /// While the seek is plausibly still resolving on a cold CDN
+  /// ([SeekResolutionVerdict.keepWaiting]) we simply re-arm and wait — re-opening
+  /// the stream here is what made every slow-but-successful seek look like a
+  /// "reconnect". Only a genuinely stuck seek ([SeekResolutionVerdict.recover])
+  /// triggers the disruptive re-open.
+  void _verifyUserSeek(Duration target) {
+    if (!mounted || _leavingPlayer || _error != null) return;
     // A newer user seek (e.g. keyboard arrows right after a slider drag)
     // supersedes the one that armed this verification: the live position
     // reflects the newer target, and comparing it against the stale one
-    // would falsely trigger the disruptive re-open below. The newer seek
-    // arms its own verification; a stale one must simply be dropped.
+    // would falsely trigger a disruptive re-open. The newer seek arms its
+    // own verification; a stale one must simply be dropped.
     if (isStaleSeekVerification(
       target: target,
       latestUserSeekTarget: _lastUserSeekTarget,
     )) {
       return;
     }
+    // Keyframe seek already landed near `target` and confirmed real playback
+    // advancement (even if the nearest keyframe was a few seconds before
+    // `target`), so there is nothing left to recover.
+    if (_seekKeyframeAdvanced) return;
+    // A deliberate pause holds the position still — never "recover" a paused
+    // stream out from under the user.
+    if (_userPaused) return;
+
     final pos = _effectivePlaybackPosition() ?? _player.state.position;
-    // The verification runs several seconds after the seek was requested —
-    // a landed seek has kept playing since then, so compare against a
-    // time-aware window, not the bare target (see seek_verification.dart).
     final seekAt = _lastUserSeekAt;
-    final elapsedSinceSeek = seekAt == null
-        ? Duration.zero
-        : DateTime.now().difference(seekAt);
-    if (userSeekLanded(
+    final elapsedSinceSeek =
+        seekAt == null ? Duration.zero : DateTime.now().difference(seekAt);
+    final verdict = verifySeekResolution(
       pos: pos,
       target: target,
       elapsedSinceSeek: elapsedSinceSeek,
+      buffering: _player.state.buffering,
       tolerance: _userSeekVerificationTolerance,
-    )) {
-      return;
-    }
-
-    AppLog.instance.w(
-      'Player',
-      'user seek did not land (pos=${pos.inSeconds}s '
-          'target=${target.inSeconds}s '
-          'elapsed=${elapsedSinceSeek.inSeconds}s) - re-opening at target',
     );
-    unawaited(_handlePlaybackStall(resumeAt: target));
+    switch (verdict) {
+      case SeekResolutionVerdict.landed:
+        return;
+      case SeekResolutionVerdict.keepWaiting:
+        _userSeekVerificationTimer = Timer(_userSeekVerificationDelay, () {
+          _verifyUserSeek(target);
+        });
+        return;
+      case SeekResolutionVerdict.recover:
+        AppLog.instance.w(
+          'Player',
+          'user seek did not land (pos=${pos.inSeconds}s '
+              'target=${target.inSeconds}s '
+              'elapsed=${elapsedSinceSeek.inSeconds}s '
+              'buffering=${_player.state.buffering}) - re-opening at target',
+        );
+        unawaited(_handlePlaybackStall(resumeAt: target));
+        return;
+    }
   }
 
   /// Re-arm the stall detector after a seek. A short delay gives mpv time
@@ -884,9 +1063,72 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     _lastSeekAt = now;
     _lastUserSeekTarget = target;
     _lastUserSeekAt = now;
+    _seekLandedAnchor = null;
+    _seekKeyframeAdvanced = false;
+    _seekPerfSpan?.end(extraContext: {'outcome': 'superseded'});
+    _seekPerfSpan = PerfTracer.start(
+      'player_seek',
+      context: {
+        'itemId': widget.itemId,
+        'targetMs': target.inMilliseconds,
+      },
+    );
+    // A user seek supersedes the fresh-open warm-up gate: the next freeze is
+    // judged by the seek verifier, not by the first-frame position.
+    _coldStartGate = null;
+    // A deliberate user seek is fresh intent, not a stall the app failed to
+    // recover from — refill the stall-recovery budget so repeated seeks never
+    // accumulate toward the give-up / _failPlayback limit.
+    _stallRecoveryAttempts = 0;
     // Any new user seek invalidates a pending landing verification: its
     // target and elapsed reference no longer describe THIS seek.
     _cancelUserSeekVerification();
+  }
+
+  void _observeSeekProgress(Duration pos) {
+    final target = _lastUserSeekTarget;
+    if (target == null || _seekKeyframeAdvanced) return;
+    // Keyframe seeks (`hr-seek=no`) may land a few seconds before or after
+    // `target`. mpv often echoes `target` immediately before snapping to the
+    // earlier keyframe, so reset the anchor downward when `pos < anchor`
+    // instead of waiting for playback to crawl back up past the echoed target.
+    if ((pos - target).abs() > const Duration(seconds: 12)) return;
+    final anchor = _seekLandedAnchor;
+    if (anchor == null || pos < anchor) {
+      _seekLandedAnchor = pos;
+      return;
+    }
+    if (pos - anchor >= const Duration(milliseconds: 300) &&
+        !_player.state.buffering) {
+      _seekKeyframeAdvanced = true;
+      _seekPerfSpan?.end(extraContext: {'landedMs': pos.inMilliseconds});
+      _seekPerfSpan = null;
+    }
+  }
+
+  /// Target and wall-clock time of the most recent seek the player must not
+  /// mistake for a stall: the latest user seek, or the resume seek applied by
+  /// the last open/re-open (`mpv --start`), whichever is newer.
+  ///
+  /// The resume branch matters: a re-open clears the user-seek fields while its
+  /// own resume seek is still resolving against a cold byte range. Without it
+  /// the re-open's pinned position (mpv echoes the start target immediately)
+  /// looks like a brand-new stall and triggers another re-open — the
+  /// production "one seek → two or three re-opens" cascade.
+  ({Duration target, DateTime at})? _pendingSeekContext() {
+    final userTarget = _lastUserSeekTarget;
+    final userAt = _lastUserSeekAt;
+    final startedAt = _playbackStartedAt;
+    if (userTarget != null &&
+        userAt != null &&
+        (startedAt == null || userAt.isAfter(startedAt))) {
+      return (target: userTarget, at: userAt);
+    }
+    final resumeTarget = _resumeTargetForGuard;
+    if (resumeTarget != null && startedAt != null) {
+      return (target: resumeTarget, at: startedAt);
+    }
+    return null;
   }
 
   /// Toggles play/pause on the user's behalf, tracking [_userPaused] so the
@@ -898,16 +1140,31 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     } else {
       _userPaused = false;
       unawaited(_player.play());
+      // The paused detector keeps the position at which the user paused as its
+      // base. If its 5 s timer happens to fire right after resuming (production:
+      // Pause 22:28:58 → stall detected 22:28:59), the position has not had
+      // time to move and the app re-opens a stream that is perfectly fine.
+      // Start a fresh window on resume.
+      _installStallDetector();
+      // Likewise, a pause taken during the cold-start warm-up must not spend
+      // that grace while nothing is playing: restart it from the resume point.
+      final coldStart = _coldStartGate;
+      if (coldStart != null) {
+        _coldStartGate = (pos: _player.state.position, at: DateTime.now());
+      }
     }
+    _syncBufferingFeedback();
     _onUserInteraction();
   }
 
   Future<void> _seekTo(Duration target) async {
+    final current = _sanitizedSeekBase();
+    final exact = (target - current).abs() < _shortExactSeekThreshold;
     _cancelUserSeekVerification();
     _markUserSeek(target);
     _gestureSeekPreview.value = 0;
     _onSeekAfterPlaybackStopped(target);
-    await _player.seek(target);
+    await _player.seekWithPrecision(target, exact: exact);
     _rearmStallDetectorAfterSeek();
     _scheduleUserSeekVerification(target);
   }
@@ -916,8 +1173,30 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   /// position (0 for fresh playback). Resets the bootstrap state and re-runs
   /// the full bootstrap flow, which re-resolves the CDN URL and re-opens
   /// the stream with fresh options.
+  ///
+  /// Single-flight: a second request while a recovery is already re-opening the
+  /// stream is dropped. Two concurrent stop→open cycles race each other
+  /// (interleaved bootstrap, two PlaySessionIds, torn-down timers/subs) and fail
+  /// the playback — the exact "two seeks in a row" failure this guards against.
   Future<void> _handlePlaybackStall({Duration? resumeAt}) async {
     if (!mounted || _leavingPlayer) return;
+    if (_stallRecoveryInProgress) {
+      AppLog.instance.d(
+        'Player',
+        'stall recovery already in flight - ignoring '
+        '(resumeAt=${resumeAt?.inSeconds}s)',
+      );
+      return;
+    }
+    _stallRecoveryInProgress = true;
+    try {
+      await _runStallRecovery(resumeAt: resumeAt);
+    } finally {
+      _stallRecoveryInProgress = false;
+    }
+  }
+
+  Future<void> _runStallRecovery({Duration? resumeAt}) async {
     final pb = _info;
     if (pb == null) return;
 
@@ -1014,6 +1293,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     _lastUserSeekTarget = null;
     _lastUserSeekAt = null;
     _resumeTargetForGuard = null;
+    _coldStartGate = null;
     _networkRecoveryAttempts = 0;
     // Invalidate any in-flight subtitle-switch EOF recovery (re-bootstrap is
     // the escalation path for it, so its retries must stop).
@@ -1080,6 +1360,64 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     });
   }
 
+  /// Wires the in-player buffering pill to the player's cache flag and to the
+  /// position stream (a seek pinned at its target counts as waiting even while
+  /// the cache flag reads healthy — see [_bufferingSub]).
+  void _bindBufferingFeedback() {
+    _bufferingSub?.cancel();
+    _bufferingSub = _player.stream.buffering.listen((buffering) {
+      if (!mounted) return;
+      _syncBufferingFeedback(buffering: buffering);
+    });
+    _positionFeedbackSub?.cancel();
+    _positionFeedbackSub = _player.stream.position.listen((pos) {
+      if (!mounted) return;
+      _observeSeekProgress(pos);
+      _syncBufferingFeedback();
+      _evaluateSkipAndNextEpisode(pos, _player.state.duration);
+    });
+  }
+
+  /// Whether a pending seek/resume has not yet carried the position past its
+  /// target, i.e. mpv is still resolving the target byte range while it
+  /// already echoes the target as `time-pos`.
+  bool _isAwaitingSeekResolution(Duration pos) {
+    if (_seekKeyframeAdvanced) return false;
+    final pending = _pendingSeekContext();
+    if (pending == null) return false;
+    return isSeekResolutionPending(pos: pos, target: pending.target);
+  }
+
+  /// Whether a fresh open is still inside its first-frame warm-up gate, i.e.
+  /// the demuxer has not produced a frame past the echoed first position yet.
+  bool _isAwaitingColdStart(Duration pos) {
+    final gate = _coldStartGate;
+    if (gate == null) return false;
+    return inspectColdStartGate(
+          pos: pos,
+          firstFramePos: gate.pos,
+          elapsedSinceFirstFrame: DateTime.now().difference(gate.at),
+          startupAdvance: _startupAdvance,
+          grace: _coldStartGrace,
+        ) ==
+        ColdStartVerdict.warmingUp;
+  }
+
+  /// Feeds [BufferingFeedbackMixin] with the "the player is waiting" state.
+  /// Only called when the derived value changes, so the mixin's 700 ms / 8 s
+  /// escalation timers are armed once per wait.
+  void _syncBufferingFeedback({bool? buffering}) {
+    final waiting = !_loading &&
+        _error == null &&
+        !_userPaused &&
+        ((buffering ?? _player.state.buffering) ||
+            _isAwaitingSeekResolution(_player.state.position) ||
+            _isAwaitingColdStart(_player.state.position));
+    if (waiting == _bufferingFeedbackWaiting) return;
+    _bufferingFeedbackWaiting = waiting;
+    syncBufferingFeedback(waiting: waiting);
+  }
+
   void _bindPlayerErrorListener() {
     _playerErrorSub?.cancel();
     _playerErrorSub = _player.stream.error.listen((message) {
@@ -1088,6 +1426,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       if (text.isEmpty) return;
       if (isNonFatalPlayerSubtitleError(text)) {
         AppLog.instance.w('Player', 'non-fatal subtitle error: $text');
+        return;
+      }
+      if (isNonFatalHwdecProbeError(text)) {
+        AppLog.instance.w(
+          'Player',
+          'non-fatal hwdec probe error (letting mpv fall back): $text',
+        );
         return;
       }
       if (isRecoverablePlayerNetworkError(text) &&
@@ -1276,6 +1621,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
             if (!mounted || !completed) return;
             unawaited(_onPlaybackCompleted());
           });
+          _installPositionGuard();
+          _installStallDetector();
 
           AppLog.instance.i(
             'Player',
@@ -1285,6 +1632,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
             _reconnecting = false;
             _loading = false;
           });
+          _syncBufferingFeedback();
           return;
         } catch (e, st) {
           AppLog.instance.e(
@@ -1325,6 +1673,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     await _player.setMpvProperty('start', startSecsStr);
 
     if (pb.strmViaEmbyStream) {
+      if (attempt >= 2) {
+        await MpFacade.instance
+            .clearStrmRedirectCache(ref.read(settingsServiceProvider));
+      }
       final cdnFuture = PerfTracer.measure(
         'emby.resolveExternalCdnUrl',
         () => emby.resolveExternalCdnUrl(pb.streamUrl),
@@ -1423,6 +1775,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         _bootstrapSpan = null;
       }
     }
+    _seekPerfSpan?.end(extraContext: {'outcome': 'disposed'});
+    _seekPerfSpan = null;
     if (!_firstFramePerfDone) {
       _cancelFirstFramePerfTrace();
     }
@@ -1554,19 +1908,19 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       final startTimeTicks =
           _consumeResumeTicksOverride() ?? widget.hintPositionTicks ?? 0;
       final settings = ref.read(settingsServiceProvider);
-      final playbackResults = await Future.wait<Object>([
-        emby.getPlaybackInfo(
-          widget.itemId,
-          startTimeTicks: startTimeTicks,
-        ),
-        emby.getItemForPlayer(widget.itemId),
-      ]);
-      final pb = playbackResults[0] as EmbyPlaybackInfo;
-      final item = playbackResults[1] as EmbyMediaItem;
+      final seed = await PlaybackPrewarm.resolve(
+        emby: emby,
+        itemId: widget.itemId,
+        startTimeTicks: startTimeTicks,
+        reason: 'desktop',
+      );
+      final pb = seed.info;
+      final item = seed.item;
       span.stage('playback_info');
       if (!mounted || _bootstrapCancelled) return;
 
       _currentItem = item;
+      _danmaku.attachItem(item);
 
       // Dolby: Windows audio passthrough + DV metadata-strip compat. Must run
       // before Player.open so mpv starts the audio output with these options.
@@ -1577,28 +1931,34 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       // mpv_open so the URL stays fresh (unlike early parallel + late open).
       Future<String>? strmCdnFuture;
       if (pb.strmViaEmbyStream) {
-        strmCdnFuture = PerfTracer.measure(
-          'emby.resolveExternalCdnUrl',
-          () => emby.resolveExternalCdnUrl(pb.streamUrl),
-          context: {'mode': 'parallel_surface'},
-        );
+        // Prewarmed on the detail page when the user came from there.
+        strmCdnFuture = seed.cdnUrlFuture ??
+            PerfTracer.measure(
+              'emby.resolveExternalCdnUrl',
+              () => emby.resolveExternalCdnUrl(pb.streamUrl),
+              context: {'mode': 'parallel_surface'},
+            );
       }
 
       final hwDecoding = settings.hardwareDecoding;
       final onEmulator = await isMediaKitAndroidEmulator();
+      if (!mounted || _bootstrapCancelled) return;
       if (onEmulator) {
         AppLog.instance.i(
           'Player',
           'Android emulator: vo=mediacodec_embed hwdec=mediacodec',
         );
       }
-      final vc = VideoController(
-        _player,
-        configuration: videoControllerConfiguration(
-          hardwareDecoding: hwDecoding,
-          onEmulator: onEmulator,
-        ),
-      );
+      final existingController = _controller;
+      final vc = (!isAndroidMobileUi && existingController != null)
+          ? existingController
+          : VideoController(
+              _player,
+              configuration: videoControllerConfiguration(
+                hardwareDecoding: hwDecoding,
+                onEmulator: onEmulator,
+              ),
+            );
       span.stage('controller_created');
       setState(() {
         _controller = vc;
@@ -1640,6 +2000,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       // Track whether this is a resume session so the position guard only
       // fires for fresh playback (where position ≈ duration is bogus).
       _resumeTargetForGuard = resumeAt;
+      _resumingMidEpisode =
+          resumeAt != null && resumeAt > const Duration(seconds: 5);
       AppLog.instance.i(
         'Player',
         'open itemId=${widget.itemId} strm=$strm url=${AppLog.redactUrl(pb.streamUrl)} '
@@ -1739,7 +2101,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         expectedResumeAt: resumeAt,
       );
       _installStallDetector();
-      await logMpvSubtitleDecoderSupport(_player);
       if (!mounted || _bootstrapCancelled) return;
       _bootstrapped = true;
       // Loading overlay stays visible until the **first frame at the expected
@@ -1760,6 +2121,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         playSessionId: pb.playSessionId,
         positionTicks: startTimeTicks,
       ));
+      recordLocalSeriesWatchAnchor(
+        _riverpodContainer,
+        item: _currentItem,
+        positionTicks: startTimeTicks,
+        runTimeTicks: _effectiveRunTimeTicks,
+      );
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         if (_canDesktopFullscreen) {
@@ -1836,6 +2203,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       if (mounted && _loading) {
         setState(() => _loading = false);
       }
+      _captureColdStartGate(resumeAt: resumeAt, reason: reason);
+      _syncBufferingFeedback();
       _installStallDetector();
       _runPostFirstFrameTasks();
     }
@@ -1984,7 +2353,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   }
 
   Future<void> _applySubtitleOffset() async {
-    final offsetMs = ref.read(settingsServiceProvider).subtitleOffsetMs;
+    final container = _riverpodContainer;
+    final settings = container != null
+        ? container.read(settingsServiceProvider)
+        : (mounted ? ref.read(settingsServiceProvider) : null);
+    if (settings == null) return;
+    final offsetMs = settings.subtitleOffsetMs;
     AppLog.instance.d('Subtitle', 'setSubtitleDelay offsetMs=$offsetMs');
     try {
       await _player.setSubtitleDelay(Duration(milliseconds: offsetMs));
@@ -2177,16 +2551,20 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
   /// Episode metadata, subtitles, and ep list — after loading overlay drops.
   void _runPostFirstFrameTasks() {
+    unawaited(logMpvSubtitleDecoderSupport(_player));
     final pb = _pendingSubtitlePb ?? _info;
     _pendingSubtitlePb = null;
     if (pb != null) {
       unawaited(_player.configureMpvSubtitlesOnce());
       unawaited(_applySubtitlePreference(pb));
-      // go-emby2openlist resolves MediaSource lazily for strm items: the
-      // first PlaybackInfo may return empty MediaStreams (subs=0), so no
-      // external subtitle is applied. Re-fetch after a delay to give the
-      // plugin time to resolve, then re-apply the subtitle preference.
-      if (pb.strmViaEmbyStream && pb.subtitles.isEmpty) {
+      // go-emby2openlist resolves MediaSource lazily for unprobed strm items:
+      // the first PlaybackInfo may return empty MediaStreams (no video/audio/
+      // subtitle tracks yet). Only re-fetch when MediaStreams are still empty
+      // so probed subtitle-free videos (e.g. hardcoded-sub anime) do not waste
+      // 3 extra PlaybackInfo requests.
+      if (pb.strmViaEmbyStream &&
+          pb.subtitles.isEmpty &&
+          !pb.hasResolvedMediaStreams) {
         unawaited(_refetchSubtitlesIfNeeded(pb));
       }
     }
@@ -2201,7 +2579,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         final item = await emby.getItemForPlayer(widget.itemId);
         if (!mounted) return;
         setState(() => _currentItem = item);
+        _danmaku.attachItem(item);
       }
+      _recomputeSkipWindows(_player.state.duration);
       await _fetchEpisodes();
     } catch (e) {
       AppLog.instance.w('Player',
@@ -2309,27 +2689,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   }) async {
     final emby = _emby;
     if (emby == null) return;
-    String? picked;
-    if (cdnUrlFuture != null) {
-      try {
-        final resolved = await cdnUrlFuture;
-        if (resolved.trim().isNotEmpty &&
-            isExternalCdnPlaybackUrl(resolved.trim())) {
-          picked = resolved.trim();
-        } else {
-          AppLog.instance.w(
-            'Player',
-            'strm CDN resolve returned non-CDN URL '
-            '(${AppLog.redactUrl(resolved)}) - falling back to Emby 307',
-          );
-        }
-      } catch (e) {
-        AppLog.instance.w(
-          'Player',
-          'strm CDN resolve failed - falling back to Emby 307: $e',
-        );
-      }
-    }
+    final picked = await MpFacade.instance.resolveStrmCdnOpenUrl(
+      embyStreamUrl: embyStreamUrl,
+      cdnUrlFuture: cdnUrlFuture,
+      emby: emby,
+      settings: ref.read(settingsServiceProvider),
+      isCancelled: () => !mounted || _bootstrapCancelled,
+    );
     if (!mounted || _bootstrapCancelled) return;
 
     _unregisterActiveProxy();
@@ -2339,6 +2705,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     final local = await _registerTransport(
       upstreamUrl: picked ?? embyStreamUrl,
       headers: headers,
+      redirectUrl: embyStreamUrl,
       refresh: () => emby.reResolveCdnTarget(embyStreamUrl),
     );
     if (!mounted || _bootstrapCancelled) return;
@@ -2347,7 +2714,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     AppLog.instance.i(
       'Player',
       'strm playback: mode=${local != null ? 'transport' : 'direct'} '
-          'openUrl=${AppLog.redactUrl(openUrl)}',
+      'openUrl=${AppLog.redactUrl(openUrl)}',
     );
     await _openStream(
       openUrl,
@@ -2355,7 +2722,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       // a direct CDN open with its own headers.
       headers: local != null ? null : headers,
       externalCdn: local == null,
-      tuneProbe: false,
+      // The relay (or the CDN) is still a network read: keep the probe window
+      // short so the first frame is not gated by a multi-megabyte probe.
+      tuneProbe: true,
     );
   }
 
@@ -2366,15 +2735,22 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   Future<String?> _registerTransport({
     required String upstreamUrl,
     required Map<String, String> headers,
+    String? redirectUrl,
     Future<ResolvedStreamTarget> Function()? refresh,
   }) async {
+    if (!mounted || _bootstrapCancelled) return null;
     try {
       final local = await NetdiskTransport.instance.register(
         upstreamUrl: upstreamUrl,
         headers: headers,
         cacheKey: _cacheKey,
+        redirectUrl: redirectUrl,
         refresh: refresh,
       );
+      if (!mounted || _bootstrapCancelled) {
+        NetdiskTransport.instance.unregister(local);
+        return null;
+      }
       _activeProxyUrl = local;
       AppLog.instance.i(
         'Player',
@@ -2533,9 +2909,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       var target = base + Duration(seconds: _arrowAccumulatedSeconds);
       if (target < Duration.zero) target = Duration.zero;
       if (target > dur) target = dur;
+      final exact = (target - base).abs() < _shortExactSeekThreshold;
       _markUserSeek(target);
       _onSeekAfterPlaybackStopped(target);
-      _player.seek(target);
+      unawaited(_player.seekWithPrecision(target, exact: exact));
       _rearmStallDetectorAfterSeek();
       // Supersedes any verification armed by a previous user seek (e.g. a
       // slider drag right before these arrows) and verifies this seek's own
@@ -2649,6 +3026,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     );
     _lastReportedPositionTicks = ticks;
     _maybeRecordPlayHistory(ticks, i.runTimeTicks);
+    recordLocalSeriesWatchAnchor(
+      _riverpodContainer,
+      item: _currentItem,
+      positionTicks: ticks,
+      runTimeTicks: i.runTimeTicks ?? _effectiveRunTimeTicks,
+    );
   }
 
   void _cancelProgressReporting() {
@@ -2661,7 +3044,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
   /// Waits for any in-flight Progress, then reports Stopped (Progress must not
   /// arrive at Emby after Stopped).
-  Future<void> _reportStoppedIfNeeded({int? positionTicks}) async {
+  Future<void> _reportStoppedIfNeeded({
+    int? positionTicks,
+    bool forceCompleted = false,
+  }) async {
     if (_playbackReportedStopped) return;
     _cancelProgressReporting();
 
@@ -2679,6 +3065,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
     final ticks = positionTicks ?? _playbackExitPositionTicks() ?? 0;
     _playbackReportedStopped = true;
+    recordLocalSeriesWatchAnchor(
+      _riverpodContainer,
+      item: _currentItem,
+      positionTicks: ticks,
+      runTimeTicks: i.runTimeTicks ?? _effectiveRunTimeTicks,
+      forceCompleted: forceCompleted,
+    );
     await emby.reportPlaybackStopped(
       itemId: widget.itemId,
       mediaSourceId: i.mediaSourceId,
@@ -2745,12 +3138,26 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     _cancelBootstrapInProgress(firstFrameVia: 'leave_player');
     _nextEpCountdownTimer?.cancel();
     final exitTicks = _playbackExitPositionTicks();
-    unawaited(() async {
+    if (_isMiniWindow) {
+      final snap = _miniWindowSnapshot;
+      _miniWindowSnapshot = null;
+      _isMiniWindow = false;
+      unawaited(desktopExitMiniWindow(snap));
+    }
+    final stopFuture = () async {
       await _reportStoppedIfNeeded(positionTicks: exitTicks);
       await _stopPlayerForExit();
-    }());
+    }();
+    unawaited(stopFuture);
     final container = _riverpodContainer;
-    if (container != null) schedulePlayerHomeDataRefresh(container);
+    if (container != null) {
+      schedulePlayerHomeDataRefresh(
+        container,
+        seriesId: _currentItem?.seriesId,
+        seasonId: _currentItem?.seasonId,
+        waitFor: stopFuture,
+      );
+    }
     if (mounted && context.canPop()) context.pop();
   }
 
@@ -2764,20 +3171,24 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     if (emby == null) return;
 
     try {
-      final episodes = await emby.getEpisodes(seasonId);
+      // Read through Riverpod so opening from a detail page reuses the cached
+      // episode list with zero network calls, and cold opens populate the
+      // episode panel in one request instead of two.
+      final episodes = await ref.read(embyEpisodesProvider(seasonId).future);
       if (!mounted) return;
       final sorted = sortEpisodesByIndex(episodes);
       final adj = adjacentEpisodesInSeason(sorted, widget.itemId);
       setState(() {
         _episodes = sorted;
+        _nextEpisode = adj.next;
         _hasPrevEpisode = adj.previous != null;
         _hasNextEpisode = adj.next != null;
       });
-      // Pre-warm Riverpod providers so the episode panel loads instantly.
+      _recomputeSkipWindows(_player.state.duration);
+      // Pre-warm season selector for the episode panel.
       final seriesId = item.seriesId;
       if (seriesId != null && mounted) {
         unawaited(ref.read(embySeasonsProvider(seriesId).future));
-        unawaited(ref.read(embyEpisodesProvider(seasonId).future));
       }
     } catch (_) {
       // Best-effort — leave buttons hidden.
@@ -2908,9 +3319,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     var next = cur + Duration(seconds: seconds);
     if (next < Duration.zero) next = Duration.zero;
     if (next > dur) next = dur;
+    final exact = seconds.abs() < _shortExactSeekThreshold.inSeconds;
     _markUserSeek(next);
     _onSeekAfterPlaybackStopped(next);
-    _player.seek(next);
+    unawaited(_player.seekWithPrecision(next, exact: exact));
     _rearmStallDetectorAfterSeek();
     // Supersedes any verification armed by a previous user seek and verifies
     // this seek's own target instead.
@@ -3110,11 +3522,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
     // A genuine end-of-media completion means the position actually played
     // through to the end. If mpv jumped from a confirmed mid-file position to
-    // ≈duration far faster than real (≈1x) playback could cover that distance,
-    // this is a spurious EOF from a CDN byte-range failure (e.g. right after a
-    // resume-open when the saved-subtitle apply also failed) — recover by
-    // re-seeking to the last confirmed position instead of reporting the item
-    // as watched at 100%.
+    // ≈duration far faster than the current playback rate could cover that
+    // distance, this is a spurious EOF from a CDN byte-range failure (e.g. right
+    // after a resume-open when the saved-subtitle apply also failed) — recover
+    // by re-seeking to the last confirmed position instead of reporting the item
+    // as watched at 100%. Passing the live rate is what keeps a sped-up session's
+    // genuine finale from matching that pattern.
     final recoverTo = _implausibleEndJumpTarget(pos, dur);
     if (recoverTo != null) {
       AppLog.instance.w(
@@ -3163,13 +3576,28 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     _cancelStallDetector();
 
     // 视频播放完毕，等待在途 Progress 后上报 PlaybackStopped。
+    final completedTicks = (pos.inMicroseconds * 10).clamp(0, 1 << 62).toInt();
     if (!_playbackReportedStopped) {
-      final ticks = (pos.inMicroseconds * 10).clamp(0, 1 << 62).toInt();
-      await _reportStoppedIfNeeded(positionTicks: ticks);
+      await _reportStoppedIfNeeded(
+        positionTicks: completedTicks,
+        forceCompleted: true,
+      );
+    } else {
+      recordLocalSeriesWatchAnchor(
+        _riverpodContainer,
+        item: _currentItem,
+        positionTicks: completedTicks,
+        runTimeTicks: _effectiveRunTimeTicks,
+        forceCompleted: true,
+      );
     }
+    if (!mounted) return;
 
     final settings = ref.read(settingsServiceProvider);
-    if (!settings.autoPlayNext) return;
+    if (_nextEpCardDismissed) return;
+    if (!settings.autoPlayNext && !(_outroTrigger?.isEarlyOutro ?? false)) {
+      return;
+    }
 
     final seasonId = item.seasonId;
     final seriesId = item.seriesId;
@@ -3180,10 +3608,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     // Use cached episode list if available, otherwise fetch.
     List<EmbyMediaItem> episodes = _episodes ?? [];
     if (episodes.isEmpty) {
-      final emby = _emby;
-      if (emby == null) return;
       try {
-        episodes = await emby.getEpisodes(seasonId);
+        episodes = await ref.read(embyEpisodesProvider(seasonId).future);
       } catch (_) {
         return;
       }
@@ -3193,9 +3619,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     if (adj.next == null) return;
 
     if (!mounted) return;
+    if (_showNextEp && !_nextEpIsEarlyOutro) {
+      _playNextEpisodeNow(fromCompletion: true);
+      return;
+    }
     setState(() {
       _nextEpisode = adj.next;
       _showNextEp = true;
+      _nextEpIsEarlyOutro = false;
+      _nextEpCountdownTotal = 5;
       _nextEpCountdown = 5;
     });
     _startNextEpCountdown();
@@ -3206,21 +3638,68 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     _nextEpCountdownTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted) return;
       if (_nextEpCountdown <= 1) {
-        _cancelNextEp();
-        _navigateToNextEpisode();
+        _playNextEpisodeNow(fromCompletion: !_nextEpIsEarlyOutro);
         return;
       }
       setState(() => _nextEpCountdown--);
     });
   }
 
-  void _cancelNextEp() {
+  void _cancelNextEp({bool userDismissed = true}) {
     _nextEpCountdownTimer?.cancel();
     if (!mounted) return;
-    setState(() => _showNextEp = false);
+    setState(() {
+      _showNextEp = false;
+      if (userDismissed) _nextEpCardDismissed = true;
+    });
+  }
+
+  /// Warms the next episode (PlaybackInfo + 307 CDN URL + block #0 bytes) once
+  /// the current episode is within ~3 minutes of ending or ~2 minutes of the
+  /// configured outro skip point so switching episodes opens from local cache.
+  void _maybeWarmNextEpisode(
+    Duration pos,
+    Duration dur, {
+    Duration? outroTriggerAt,
+  }) {
+    if (_nextEpWarmRequested) return;
+    final next = _nextEpisode;
+    if (next == null || dur <= Duration.zero) return;
+    final nearEnd = (dur - pos) <= const Duration(minutes: 3);
+    final nearOutro = outroTriggerAt != null &&
+        (outroTriggerAt - pos) <= const Duration(minutes: 2);
+    if (!nearEnd && !nearOutro) return;
+    final emby = _emby;
+    if (emby == null) return;
+    _nextEpWarmRequested = true;
+    PlaybackPrewarm.warm(
+      emby: emby,
+      itemId: next.id,
+      startTimeTicks: playerStartTimeTicks(next),
+      reason: 'next-episode-desktop',
+      prefetchHead: true,
+    );
+  }
+
+  void _playNextEpisodeNow({bool fromCompletion = false}) {
+    _nextEpCountdownTimer?.cancel();
+    if (_episodeSwitching || _nextEpisode == null) return;
+    final dur = _player.state.duration;
+    final ticksSource =
+        (!fromCompletion && dur > Duration.zero) ? dur : _player.state.position;
+    final ticks =
+        (ticksSource.inMicroseconds * 10).clamp(0, 1 << 62).toInt();
+    if (!_playbackReportedStopped) {
+      unawaited(_reportStoppedIfNeeded(positionTicks: ticks));
+    }
+    if (mounted) {
+      setState(() => _showNextEp = false);
+    }
+    _navigateToNextEpisode();
   }
 
   void _navigateToNextEpisode() {
+    if (_episodeSwitching) return;
     final next = _nextEpisode;
     if (next == null) return;
     _markAndroidLandscapePreserveForEpisodeSwitch();
@@ -3233,14 +3712,323 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     }
   }
 
+  void _recomputeSkipWindows(Duration dur) {
+    final item = _currentItem;
+    if (item == null || dur < const Duration(seconds: 60)) return;
+    _lastSkipResolvedDuration = dur;
+    final settings = ref.read(settingsServiceProvider);
+    final seriesId = item.seriesId?.trim() ?? '';
+    if (seriesId.isNotEmpty) {
+      _seriesSkipConfig = settings.seriesSkipFor(seriesId);
+    }
+    _introWindow = resolveIntroWindow(
+      chapters: item.chapters,
+      seriesConfig: _seriesSkipConfig,
+      duration: dur,
+    );
+    _outroTrigger = resolveOutroTrigger(
+      chapters: item.chapters,
+      seriesConfig: _seriesSkipConfig,
+      duration: dur,
+      hasNextEpisode: _nextEpisode != null,
+      autoPlayNext: settings.autoPlayNext,
+    );
+  }
+
+  void _evaluateSkipAndNextEpisode(Duration pos, Duration dur) {
+    if (!_bootstrapped || _loading || _episodeSwitching) return;
+    if (dur < const Duration(seconds: 60)) return;
+    if (_isFreshPlaybackPositionBogus(pos)) return;
+    if (DateTime.now().difference(_lastSeekAt).inSeconds < 2) return;
+
+    if (_lastSkipResolvedDuration == null ||
+        (_lastSkipResolvedDuration! - dur).abs() > const Duration(seconds: 1)) {
+      _recomputeSkipWindows(dur);
+    }
+
+    final settings = ref.read(settingsServiceProvider);
+    final effectiveAutoSkip = resolveEffectiveAutoSkipIntro(
+      seriesConfig: _seriesSkipConfig,
+      globalDefault: settings.autoSkipIntroDefault,
+    );
+
+    if (shouldAutoSkipIntro(
+      position: pos,
+      window: _introWindow,
+      autoSkipEnabled: effectiveAutoSkip,
+      alreadyAutoSkipped: _introAutoSkipped,
+      isResumingMidEpisode: _resumingMidEpisode,
+    )) {
+      final target = _introWindow!.end;
+      _introAutoSkipped = true;
+      _skipToastUndoTarget = _introWindow!.start;
+      unawaited(_seekTo(target));
+      _showSkipIntroToast();
+      if (_introPillVisible) {
+        setState(() => _introPillVisible = false);
+      }
+      return;
+    }
+
+    final nextShowPill = shouldShowSkipIntroPill(
+      position: pos,
+      window: _introWindow,
+      dismissed: _introPillDismissed,
+      alreadySkipped: _introAutoSkipped,
+    );
+
+    var nextShowEp = _showNextEp;
+    var nextCountdown = _nextEpCountdown;
+    var nextCountdownTotal = _nextEpCountdownTotal;
+    var nextIsEarly = _nextEpIsEarlyOutro;
+    var startTimer = false;
+    var stopTimer = false;
+
+    final trigger = _outroTrigger;
+    _maybeWarmNextEpisode(pos, dur, outroTriggerAt: trigger?.triggerAt);
+    if (trigger != null && _nextEpisode != null) {
+      if (pos < trigger.triggerAt - const Duration(seconds: 5)) {
+        if (_showNextEp) {
+          nextShowEp = false;
+          stopTimer = true;
+        }
+        _nextEpCardDismissed = false;
+      } else if (pos >= trigger.triggerAt &&
+          !_nextEpCardDismissed &&
+          !_showNextEp) {
+        nextShowEp = true;
+        nextIsEarly = trigger.isEarlyOutro;
+        if (trigger.isEarlyOutro) {
+          final rem = (dur - pos).inSeconds;
+          final init = rem.clamp(1, earlyOutroAutoNextCountdownSeconds);
+          nextCountdownTotal = init;
+          nextCountdown = init;
+          startTimer = true;
+        } else {
+          final rem = (dur - pos)
+              .inSeconds
+              .clamp(1, defaultNextEpisodeCardLead.inSeconds);
+          nextCountdownTotal = defaultNextEpisodeCardLead.inSeconds;
+          nextCountdown = rem;
+        }
+      } else if (_showNextEp && !_nextEpIsEarlyOutro) {
+        nextCountdown = (dur - pos)
+            .inSeconds
+            .clamp(1, defaultNextEpisodeCardLead.inSeconds);
+      }
+    }
+
+    if (stopTimer) _nextEpCountdownTimer?.cancel();
+
+    final changed = nextShowPill != _introPillVisible ||
+        nextShowEp != _showNextEp ||
+        nextCountdown != _nextEpCountdown ||
+        nextCountdownTotal != _nextEpCountdownTotal ||
+        nextIsEarly != _nextEpIsEarlyOutro;
+    if (changed) {
+      setState(() {
+        _introPillVisible = nextShowPill;
+        _showNextEp = nextShowEp;
+        _nextEpCountdown = nextCountdown;
+        _nextEpCountdownTotal = nextCountdownTotal;
+        _nextEpIsEarlyOutro = nextIsEarly;
+      });
+    }
+    if (startTimer) _startNextEpCountdown();
+  }
+
+  void _skipIntroNow() {
+    final win = _introWindow;
+    if (win == null) return;
+    setState(() {
+      _introPillVisible = false;
+      _introAutoSkipped = true;
+    });
+    unawaited(_seekTo(win.end));
+  }
+
+  void _dismissIntroPill() {
+    setState(() {
+      _introPillVisible = false;
+      _introPillDismissed = true;
+    });
+  }
+
+  void _showSkipIntroToast() {
+    _skipToastTimer?.cancel();
+    if (mounted) {
+      setState(() => _skipToastVisible = true);
+    }
+    _skipToastTimer = Timer(const Duration(milliseconds: 2500), () {
+      if (mounted) setState(() => _skipToastVisible = false);
+    });
+  }
+
+  void _undoSkipIntro() {
+    _skipToastTimer?.cancel();
+    final undoTo = _skipToastUndoTarget ?? Duration.zero;
+    if (mounted) {
+      setState(() {
+        _skipToastVisible = false;
+        _introPillDismissed = true;
+      });
+    }
+    unawaited(_seekTo(undoTo));
+  }
+
+  Future<void> _openSkipSettingsSheet() async {
+    final item = _currentItem;
+    if (item == null) return;
+    _chromeIdleTimer?.cancel();
+    final dur = _player.state.duration;
+    final pos = _player.state.position;
+    final markerIntro = resolveMarkerIntroWindow(
+      chapters: item.chapters,
+      duration: dur,
+    );
+    final markerCredits = resolveMarkerCreditsStart(
+      chapters: item.chapters,
+      duration: dur,
+    );
+    final updated = await showSeriesSkipSheet(
+      context,
+      seriesName: item.seriesName ?? item.name,
+      initial: _seriesSkipConfig,
+      currentPosition: pos,
+      duration: dur,
+      detectedMarkerIntro: markerIntro,
+      detectedMarkerCredits: markerCredits,
+      isTv: context.inputModality == InputModality.dpad,
+    );
+    if (!mounted) return;
+    _scheduleChromeHide();
+    if (updated == null) return;
+    final seriesId = item.seriesId?.trim() ?? '';
+    if (seriesId.isNotEmpty) {
+      await ref.read(settingsServiceProvider).setSeriesSkipFor(seriesId, updated);
+    }
+    if (!mounted) return;
+    setState(() {
+      _seriesSkipConfig = updated;
+      _introPillDismissed = false;
+      _introAutoSkipped = false;
+      _nextEpCardDismissed = false;
+      _lastSkipResolvedDuration = null;
+    });
+    _recomputeSkipWindows(_player.state.duration);
+    _evaluateSkipAndNextEpisode(_player.state.position, _player.state.duration);
+  }
+
+  Future<void> _openDanmakuSettingsSheet() async {
+    _chromeIdleTimer?.cancel();
+    await _danmaku.openSettingsSheet(
+      context,
+      isTv: context.inputModality == InputModality.dpad,
+    );
+    if (!mounted) return;
+    _scheduleChromeHide();
+  }
+
+  Future<void> _applyMpvSubtitleStyle() async {
+    final platform = _player.platform;
+    if (platform is! NativePlayer) return;
+    try {
+      await platform.setProperty(
+        'sub-font-size',
+        _subtitleFontSize.round().toString(),
+      );
+      final props = _subtitleStyleConfig.toMpvProperties();
+      for (final entry in props.entries) {
+        await platform.setProperty(entry.key, entry.value);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _openSubtitleStyleSheet() async {
+    _chromeIdleTimer?.cancel();
+    final settings = ref.read(settingsServiceProvider);
+    final defaultSize = isAndroidMobileUi ? 42.0 : 48.0;
+    await showSubtitleStyleSheet(
+      context,
+      initialFontSize: _subtitleFontSize,
+      initialStyle: _subtitleStyleConfig,
+      defaultFontSize: defaultSize,
+      isTv: context.inputModality == InputModality.dpad,
+      onChanged: (fontSize, style) {
+        setState(() {
+          _subtitleFontSize = fontSize;
+          _subtitleStyleConfig = style;
+        });
+        unawaited(settings.setSubtitleFontSize(fontSize));
+        unawaited(settings.setSubtitleStyleConfig(style));
+        unawaited(_applyMpvSubtitleStyle());
+      },
+    );
+    if (!mounted) return;
+    _scheduleChromeHide();
+  }
+
+  Future<void> _toggleMiniWindow() async {
+    if (!desktopMiniWindowSupported() || _miniWindowBusy) return;
+    _miniWindowBusy = true;
+    try {
+      if (_isMiniWindow) {
+        final snap = _miniWindowSnapshot;
+        _miniWindowSnapshot = null;
+        await desktopExitMiniWindow(snap);
+        final actualFs = await desktopIsFullScreen();
+        if (mounted) {
+          setState(() {
+            _isMiniWindow = false;
+            _desktopFullscreen = actualFs;
+            _showChrome = true;
+          });
+          _scheduleChromeHide();
+        }
+      } else {
+        final params = _player.state.videoParams;
+        final miniSize = computeMiniWindowSize(
+          videoWidth: params.dw ?? params.w ?? _currentItem?.videoWidth,
+          videoHeight: params.dh ?? params.h ?? _currentItem?.videoHeight,
+        );
+        final snap = await desktopEnterMiniWindow(miniSize);
+        if (mounted && snap != null) {
+          _chromeIdleTimer?.cancel();
+          setState(() {
+            _miniWindowSnapshot = snap;
+            _isMiniWindow = true;
+            _desktopFullscreen = false;
+            _showChrome = false;
+          });
+        }
+      }
+    } catch (e) {
+      AppLog.instance.w('Player', 'toggleMiniWindow failed: $e');
+    } finally {
+      _miniWindowBusy = false;
+    }
+  }
+
   @override
   void dispose() {
+    if (_isMiniWindow) {
+      final snap = _miniWindowSnapshot;
+      _miniWindowSnapshot = null;
+      _isMiniWindow = false;
+      unawaited(desktopExitMiniWindow(snap));
+    }
+    _danmaku.dispose();
     _cancelUserSeekVerification();
     _cancelNetworkRecovery();
     _unregisterActiveProxy();
     _cancelAndroidResumeGuard?.call();
     _cancelAndroidResumeGuard = null;
     _playerErrorSub?.cancel();
+    _bufferingSub?.cancel();
+    _bufferingSub = null;
+    _positionFeedbackSub?.cancel();
+    _positionFeedbackSub = null;
+    disposeBufferingFeedback();
     _progressTimer?.cancel();
     _chromeIdleTimer?.cancel();
     _completedSub?.cancel();
@@ -3255,6 +4043,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     _trySettleFirstFrame = null;
     _videoParamsFirstFrameSub?.cancel();
     _videoParamsFirstFrameSub = null;
+    _seekPerfSpan?.end(extraContext: {'outcome': 'disposed'});
+    _seekPerfSpan = null;
     if (!_firstFramePerfDone) {
       _firstFramePerfSpan?.end(extraContext: {'first_frame_via': 'disposed'});
       _firstFramePerfSpan = null;
@@ -3268,11 +4058,22 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       _firstFrameReported = true;
     }
     _nextEpCountdownTimer?.cancel();
+    _skipToastTimer?.cancel();
     _arrowSeekDelayTimer?.cancel();
     _subtitleEofRecoveryToken++;
     _subtitleEofRecoveryUntil = null;
+    final container = _riverpodContainer;
     if (!_leavingPlayer && !_episodeSwitching) {
-      unawaited(_reportStoppedIfNeeded());
+      final stopFuture = _reportStoppedIfNeeded();
+      unawaited(stopFuture);
+      if (container != null) {
+        schedulePlayerHomeDataRefresh(
+          container,
+          seriesId: _currentItem?.seriesId,
+          seasonId: _currentItem?.seasonId,
+          waitFor: stopFuture,
+        );
+      }
     }
     if (!_leavingPlayer) {
       unawaited(_stopPlayerForExit());
@@ -3285,7 +4086,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     _volumePersistTimer?.cancel();
     _volumePersistTimer = null;
     WidgetsBinding.instance.removeObserver(this);
-    final container = _riverpodContainer;
     if (container != null) {
       try {
         container.read(playerServiceProvider).disposePlayerIfCurrent(_player);
@@ -3367,7 +4167,21 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     );
   }
 
-  /// 键盘 seek 预览 OSD：居中显示目标位置、方向图标和进度条。
+  ({String? title, String? imageUrl}) _seekChapterPreviewFor(Duration target) {
+    final chapters = _currentItem?.chapters;
+    final title = previewLabelForPosition(
+      chapters: chapters,
+      introWindow: _introWindow,
+      outroTrigger: _outroTrigger,
+      position: target,
+    );
+    final ch = chapterAtPosition(chapters: chapters, position: target);
+    final imageUrl =
+        ch != null ? _emby?.chapterImageUrl(widget.itemId, ch) : null;
+    return (title: title, imageUrl: imageUrl);
+  }
+
+  /// 键盘 seek 预览 OSD：居中显示目标位置、章节名/章节图、方向图标和进度条。
   Widget _buildSeekOsd() {
     final base = _arrowSeekBasePos ?? const Duration();
     final dur = _player.state.duration;
@@ -3379,28 +4193,51 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     final fraction = dur.inMilliseconds > 0
         ? (target.inMilliseconds / dur.inMilliseconds).clamp(0.0, 1.0)
         : 0.0;
+    final preview = _seekChapterPreviewFor(target);
+    final headers = _emby?.imageAuthHeaders ?? const <String, String>{};
 
     return Positioned.fill(
       child: IgnorePointer(
         child: Center(
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 150),
-            padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 22),
+            padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 20),
             decoration: BoxDecoration(
               color: const Color(0xE6121212),
               borderRadius: BorderRadius.circular(18),
               border: Border.all(color: const Color(0x18FFFFFF)),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.4),
-                  blurRadius: 24,
-                  offset: const Offset(0, 8),
-                ),
-              ],
             ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
+                if (preview.imageUrl != null &&
+                    preview.imageUrl!.trim().isNotEmpty) ...[
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(10),
+                    child: SizedBox(
+                      width: 208,
+                      height: 117,
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          const ColoredBox(color: Color(0xFF202024)),
+                          CachedNetworkImage(
+                            imageUrl: preview.imageUrl!,
+                            httpHeaders: headers.isEmpty ? null : headers,
+                            fit: BoxFit.cover,
+                            fadeInDuration: const Duration(milliseconds: 80),
+                            errorWidget: (_, __, ___) => const Icon(
+                              Icons.movie_outlined,
+                              color: Color(0x61E8E8E8),
+                              size: 26,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -3431,7 +4268,25 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                     ),
                   ],
                 ),
-                const SizedBox(height: 12),
+                if (preview.title != null &&
+                    preview.title!.trim().isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 220),
+                    child: Text(
+                      preview.title!.trim(),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: Color(0xFFF5BE58),
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 10),
                 Text(
                   '${_fmtHms(base)} / ${_fmtHms(dur)}',
                   style: const TextStyle(
@@ -3473,101 +4328,30 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
   Widget _buildNextEpisodeOverlay() {
     final ep = _nextEpisode!;
+    final emby = _emby;
+    final thumbUrl = emby?.posterUrlForItem(ep, maxHeight: 240);
+    final headers = emby?.imageAuthHeaders ?? const <String, String>{};
+    final isCompactMobile =
+        context.inputModality == InputModality.touch && !_androidLandscape;
+    final bottomOffset = _showChrome ? 108.0 : 28.0;
     return Positioned(
-      left: 0,
-      right: 0,
-      bottom: 90,
-      child: Center(
-        child: Container(
-          margin: const EdgeInsets.symmetric(horizontal: 32),
-          padding: const EdgeInsets.fromLTRB(20, 14, 12, 14),
-          decoration: BoxDecoration(
-            color: const Color(0xE61A1A1A),
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: const Color(0x1AFFFFFF)),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.3),
-                blurRadius: 16,
-                offset: const Offset(0, 4),
-              ),
-            ],
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 36,
-                height: 36,
-                decoration: BoxDecoration(
-                  color: const Color(0x18FFFFFF),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: const Icon(Icons.skip_next_rounded,
-                    color: Color(0xFFE8E8E8)),
-              ),
-              const SizedBox(width: 14),
-              Flexible(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      '即将播放',
-                      style:
-                          TextStyle(color: Color(0x99E8E8E8), fontSize: 11.5),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      ep.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Color(0xFFE8E8E8),
-                        fontSize: 14,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 16),
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                decoration: BoxDecoration(
-                  color: const Color(0x26FFD54F),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Text(
-                  '${_nextEpCountdown}s',
-                  style: const TextStyle(
-                    color: Color(0xFFFFD54F),
-                    fontSize: 16,
-                    fontWeight: FontWeight.w700,
-                    fontFeatures: [FontFeature.tabularFigures()],
-                  ),
-                ),
-              ),
-              const SizedBox(width: 4),
-              Material(
-                color: const Color(0x18FFFFFF),
-                borderRadius: BorderRadius.circular(10),
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(10),
-                  onTap: _cancelNextEp,
-                  child: const SizedBox(
-                    width: 36,
-                    height: 36,
-                    child: Center(
-                      child: Icon(Icons.close_rounded,
-                          color: Color(0xFFE8E8E8), size: 20),
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
+      left: isCompactMobile ? 16 : null,
+      right: isCompactMobile ? 16 : 24,
+      bottom: bottomOffset,
+      child: SafeArea(
+        top: false,
+        left: false,
+        right: !isCompactMobile,
+        child: NextEpisodeCard(
+          nextEpisode: ep,
+          thumbnailUrl: thumbUrl,
+          imageHeaders: headers,
+          countdownSeconds: _nextEpCountdown,
+          totalCountdownSeconds: _nextEpCountdownTotal,
+          onPlayNow: () => _playNextEpisodeNow(),
+          onCancel: () => _cancelNextEp(userDismissed: true),
+          isTv: context.inputModality == InputModality.dpad,
+          compact: isCompactMobile,
         ),
       ),
     );
@@ -3626,15 +4410,20 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
             }
             return KeyEventResult.ignored;
           },
-          child: Scaffold(
-            backgroundColor: Colors.black,
-            body: Stack(
-              children: [
-                LoadingIndicator(
-                  message: _reconnecting ? '正在重连…' : '正在准备播放…',
-                ),
-                _buildLoadingDismissButton(),
-              ],
+          child: Theme(
+            data: playerCinemaTheme(context),
+            child: Scaffold(
+              backgroundColor: Colors.black,
+              body: Stack(
+                children: [
+                  LoadingIndicator(
+                    message: _reconnecting ? '正在重连…' : '正在准备播放…',
+                    foregroundColor: context.playerColors.foreground,
+                    indicatorColor: context.playerColors.accent,
+                  ),
+                  _buildLoadingDismissButton(),
+                ],
+              ),
             ),
           ),
         ),
@@ -3642,7 +4431,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     }
 
     return TvRemoteActions(
-      onBack: _leavePlayer,
+      onBack: isAndroidMobileUi
+          ? () => unawaited(_onAndroidPopInvoked())
+          : _leavePlayer,
       onPlayPause: _togglePlayPause,
       onFastForward: () {
         _onArrowDown(1, 30);
@@ -3703,7 +4494,32 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
             _togglePlayPause();
             return KeyEventResult.handled;
           }
+          if (event.logicalKey == LogicalKeyboardKey.enter ||
+              event.logicalKey == LogicalKeyboardKey.numpadEnter) {
+            if (_showNextEp && _nextEpisode != null && !_episodeListOpenNotifier.value) {
+              _playNextEpisodeNow();
+              return KeyEventResult.handled;
+            }
+            if (_introPillVisible &&
+                _introWindow != null &&
+                !_episodeListOpenNotifier.value) {
+              _skipIntroNow();
+              return KeyEventResult.handled;
+            }
+          }
           if (event.logicalKey == LogicalKeyboardKey.escape) {
+            if (_isMiniWindow) {
+              unawaited(_toggleMiniWindow());
+              return KeyEventResult.handled;
+            }
+            if (_showNextEp) {
+              _cancelNextEp(userDismissed: true);
+              return KeyEventResult.handled;
+            }
+            if (!_showChrome && _introPillVisible) {
+              _dismissIntroPill();
+              return KeyEventResult.handled;
+            }
             unawaited(_handleEscape());
             return KeyEventResult.handled;
           }
@@ -3738,11 +4554,23 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
             _onUserInteraction();
             return KeyEventResult.handled;
           }
+          if (event.logicalKey == LogicalKeyboardKey.keyD) {
+            _danmaku.toggleEnabled();
+            _onUserInteraction();
+            return KeyEventResult.handled;
+          }
+          if (event.logicalKey == LogicalKeyboardKey.keyP &&
+              desktopMiniWindowSupported()) {
+            unawaited(_toggleMiniWindow());
+            return KeyEventResult.handled;
+          }
           return KeyEventResult.ignored;
         },
-        child: Scaffold(
-          backgroundColor: Colors.black,
-          body: ValueListenableBuilder<bool>(
+        child: Theme(
+          data: playerCinemaTheme(context),
+          child: Scaffold(
+            backgroundColor: Colors.black,
+            body: ValueListenableBuilder<bool>(
             valueListenable: _episodeListOpenNotifier,
             builder: (context, episodeListOpen, _) {
               final hidePointerCursor =
@@ -3760,19 +4588,26 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
               children: [
                 Positioned.fill(
                   child: RepaintBoundary(
-                    child: PlayerGestureLayer(
-                      player: _player,
-                      onTap: _onVideoTap,
-                      onPlayPause: _togglePlayPause,
-                      isPlaying: _player.state.playing,
-                      onSeekRelative: isAndroidMobileUi ? _seekRelative : null,
-                      onSeekPreview: isAndroidMobileUi
-                          ? (delta) => _gestureSeekPreview.value = delta
-                          : null,
-                      onVolumeDelta:
-                          isAndroidMobileUi ? _changeVolume : null,
-                      onUserInteraction: _onUserInteraction,
-                      child: GestureDetector(
+                    child: StreamBuilder<bool>(
+                      stream: _player.stream.playing,
+                      initialData: _player.state.playing,
+                      builder: (context, playingSnap) => PlayerGestureLayer(
+                        player: _player,
+                        onTap: _onVideoTap,
+                        onPlayPause: _togglePlayPause,
+                        isPlaying: playingSnap.data ?? _player.state.playing,
+                        onSeekRelative:
+                            isAndroidMobileUi ? _seekRelative : null,
+                        onSeekPreview: isAndroidMobileUi
+                            ? (delta) => _gestureSeekPreview.value = delta
+                            : null,
+                        onVolumeDelta:
+                            isAndroidMobileUi ? _changeVolume : null,
+                        onUserInteraction: _onUserInteraction,
+                        seekChapterPreviewBuilder: _seekChapterPreviewFor,
+                        imageHeaders:
+                            _emby?.imageAuthHeaders ?? const <String, String>{},
+                        child: GestureDetector(
                         behavior: HitTestBehavior.translucent,
                         onTap: isAndroidMobileUi ? null : _onVideoTap,
                         child: StreamBuilder<Track>(
@@ -3807,10 +4642,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                                 // — desktop's 76 floats subs too high on a small
                                 // landscape viewport.
                                 final subBottom =
-                                    isAndroidMobileUi ? 24.0 : 76.0;
-                                final subFontSize = ref
-                                    .watch(settingsServiceProvider)
-                                    .subtitleFontSize;
+                                    _isMiniWindow
+                                        ? 14.0
+                                        : (isAndroidMobileUi ? 24.0 : 76.0);
+                                final subFontSize = _subtitleFontSize;
+                                final subStyle = _subtitleStyleConfig;
                                 // The video is letterboxed (BoxFit.contain) on
                                 // portrait / non-matching viewports, so an
                                 // overlay anchored to the screen bottom drops
@@ -3862,6 +4698,63 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                                                 visible: false,
                                                 bottomPadding:
                                                     resolvedSubBottom,
+                                                styleConfig: subStyle,
+                                              ),
+                                            ),
+                                            Positioned.fill(
+                                              child: ListenableBuilder(
+                                                listenable: _danmaku,
+                                                builder: (context, _) {
+                                                  if (!_danmaku
+                                                          .config.enabled ||
+                                                      _danmaku
+                                                          .comments.isEmpty) {
+                                                    return const SizedBox
+                                                        .shrink();
+                                                  }
+                                                  return StreamBuilder<
+                                                      Duration>(
+                                                    stream: _player
+                                                        .stream.position,
+                                                    initialData:
+                                                        _player.state.position,
+                                                    builder:
+                                                        (context, posSnap) {
+                                                      return StreamBuilder<
+                                                          bool>(
+                                                        stream: _player
+                                                            .stream.playing,
+                                                        initialData: _player
+                                                            .state.playing,
+                                                        builder: (context,
+                                                            playSnap) {
+                                                          return DanmakuOverlay(
+                                                            comments: _danmaku
+                                                                .comments,
+                                                            config:
+                                                                _danmaku.config,
+                                                            position:
+                                                                posSnap.data ??
+                                                                    _player
+                                                                        .state
+                                                                        .position,
+                                                            isPlaying:
+                                                                playSnap.data ??
+                                                                    _player
+                                                                        .state
+                                                                        .playing,
+                                                            playbackRate:
+                                                                _player
+                                                                    .state.rate,
+                                                            offsetSeconds:
+                                                                _danmaku
+                                                                    .offsetSeconds,
+                                                          );
+                                                        },
+                                                      );
+                                                    },
+                                                  );
+                                                },
                                               ),
                                             ),
                                             if (overlay)
@@ -3871,6 +4764,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                                                     key: PlayerSubtitleStyle
                                                         .viewKey(
                                                       resolvedSubBottom,
+                                                      styleConfig: subStyle,
+                                                      fontSize: subFontSize,
                                                     ),
                                                     controller: _controller!,
                                                     configuration:
@@ -3880,6 +4775,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                                                       visible: true,
                                                       bottomPadding:
                                                           resolvedSubBottom,
+                                                      styleConfig: subStyle,
                                                     ),
                                                   ),
                                                 ),
@@ -3898,6 +4794,26 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                     ),
                   ),
                 ),
+              ),
+                // Buffering mid-playback: keep the frame visible and show a
+                // pill, so a slow CDN (or a seek still resolving the target
+                // byte range) reads as "loading" instead of a frozen picture.
+                // Gated here as well as in _syncBufferingFeedback: _loading can
+                // flip between player-state events, and a stale stage must not
+                // paint over the reconnect overlay.
+                if (bufferingStage != BufferingStage.hidden &&
+                    !_arrowSeekActive &&
+                    !_loading &&
+                    _error == null)
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: BufferingIndicator(
+                        stage: bufferingStage,
+                        bufferedPosition: _player.state.buffer,
+                        duration: _player.state.duration,
+                      ),
+                    ),
+                  ),
                 if (_loading)
                   Positioned.fill(
                     child: ColoredBox(
@@ -3907,6 +4823,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                           LoadingIndicator(
                             message:
                                 _reconnecting ? '正在重连…' : '正在准备播放…',
+                            foregroundColor: context.playerColors.foreground,
+                            indicatorColor: context.playerColors.accent,
                           ),
                           _buildLoadingDismissButton(),
                         ],
@@ -3914,12 +4832,88 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                     ),
                   ),
                 if (_arrowSeekActive) _buildSeekOsd(),
-                if (_showNextEp && _nextEpisode != null && !_loading)
+                if (_introPillVisible &&
+                    _introWindow != null &&
+                    !_loading &&
+                    !_isMiniWindow &&
+                    !episodeListOpen)
+                  Positioned(
+                    right: 24,
+                    bottom: _showChrome ? 108 : 28,
+                    child: SafeArea(
+                      top: false,
+                      left: false,
+                      child: SkipIntroPill(
+                        targetEnd: _introWindow!.end,
+                        onSkip: _skipIntroNow,
+                        onDismiss: _dismissIntroPill,
+                        isTv: context.inputModality == InputModality.dpad,
+                      ),
+                    ),
+                  ),
+                if (_skipToastVisible &&
+                    _introWindow != null &&
+                    !_loading &&
+                    !episodeListOpen)
+                  Positioned(
+                    left: 24,
+                    bottom: _showChrome ? 108 : 28,
+                    child: SafeArea(
+                      top: false,
+                      right: false,
+                      child: SkipIntroToast(
+                        targetEnd: _introWindow!.end,
+                        onUndo: _undoSkipIntro,
+                      ),
+                    ),
+                  ),
+                if (_showNextEp &&
+                    _nextEpisode != null &&
+                    !_loading &&
+                    !_isMiniWindow &&
+                    !episodeListOpen)
                   _buildNextEpisodeOverlay(),
+                if (_isMiniWindow && !_loading)
+                  Positioned.fill(
+                    child: StreamBuilder<Duration>(
+                      stream: _player.stream.position,
+                      initialData: _player.state.position,
+                      builder: (context, posSnap) {
+                        return StreamBuilder<bool>(
+                          stream: _player.stream.playing,
+                          initialData: _player.state.playing,
+                          builder: (context, playSnap) {
+                            final posMs =
+                                (posSnap.data ?? _player.state.position)
+                                    .inMilliseconds;
+                            final durMs = _player.state.duration.inMilliseconds;
+                            final frac = durMs > 0
+                                ? (posMs / durMs).clamp(0.0, 1.0)
+                                : 0.0;
+                            return MiniWindowOverlay(
+                              title: _currentItem?.name ?? '',
+                              isPlaying:
+                                  playSnap.data ?? _player.state.playing,
+                              progressFraction: frac,
+                              onStartDrag: () =>
+                                  unawaited(desktopStartWindowDrag()),
+                              onTogglePlayPause: _togglePlayPause,
+                              onExitMiniWindow: () =>
+                                  unawaited(_toggleMiniWindow()),
+                              onClosePlayer: _leavePlayer,
+                            );
+                          },
+                        );
+                      },
+                    ),
+                  ),
                 ValueListenableBuilder<bool>(
                   valueListenable: _episodeListOpenNotifier,
                   builder: (context, episodeListOpen, _) {
-                    if (!_showChrome || episodeListOpen || _loading) {
+                    if (!_showChrome ||
+                        _isMiniWindow ||
+                        episodeListOpen ||
+                        _loading) {
                       return const SizedBox.shrink();
                     }
                     return PlayerTopInfo(
@@ -3935,16 +4929,24 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                 ValueListenableBuilder<bool>(
                   valueListenable: _episodeListOpenNotifier,
                   builder: (context, episodeListOpen, _) {
-                    if (!_showChrome || _loading || episodeListOpen) {
+                    if (!_showChrome ||
+                        _isMiniWindow ||
+                        _loading ||
+                        episodeListOpen) {
                       return const SizedBox.shrink();
                     }
                     return Positioned(
                       left: 0,
                       right: 0,
                       bottom: 0,
-                      child: ValueListenableBuilder<bool>(
-                        valueListenable: _episodeListOpenNotifier,
-                        builder: (context, episodeListOpenInner, _) {
+                      child: ListenableBuilder(
+                        listenable: Listenable.merge([
+                          _episodeListOpenNotifier,
+                          _danmaku,
+                        ]),
+                        builder: (context, _) {
+                          final episodeListOpenInner =
+                              _episodeListOpenNotifier.value;
                           return PlayerControls(
                             player: _player,
                             itemId: widget.itemId,
@@ -3974,6 +4976,26 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                             onToggleEpisodeList: _currentItem?.seasonId != null
                                 ? _toggleEpisodeList
                                 : null,
+                            hasSkipConfig: !_seriesSkipConfig.isEmpty,
+                            onOpenSkipSettings: _currentItem?.seriesId != null
+                                ? () => unawaited(_openSkipSettingsSheet())
+                                : null,
+                            danmakuEnabled: _danmaku.config.enabled,
+                            onOpenDanmakuSettings: () =>
+                                unawaited(_openDanmakuSettingsSheet()),
+                            onOpenSubtitleStyle: () =>
+                                unawaited(_openSubtitleStyleSheet()),
+                            isMiniWindow: _isMiniWindow,
+                            onToggleMiniWindow: desktopMiniWindowSupported()
+                                ? () => unawaited(_toggleMiniWindow())
+                                : null,
+                            chapters: _currentItem?.chapters ?? const [],
+                            introWindow: _introWindow,
+                            outroTrigger: _outroTrigger,
+                            chapterImageUrlBuilder: (ch) =>
+                                _emby?.chapterImageUrl(widget.itemId, ch),
+                            imageHeaders: _emby?.imageAuthHeaders ??
+                                const <String, String>{},
                           );
                         },
                       ),
@@ -3986,6 +5008,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
               );
             },
           ),
+        ),
         ),
       ),
       ),

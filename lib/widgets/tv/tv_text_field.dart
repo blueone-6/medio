@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../core/theme/app_motion.dart';
 import 'tv_home_layout.dart';
 
 /// TV 遥控器友好的输入框：有序焦点遍历 + 聚焦高亮。
@@ -34,26 +35,48 @@ class TvTextField extends StatefulWidget {
 }
 
 class _TvTextFieldState extends State<TvTextField> {
-  late final FocusNode _node;
+  FocusNode? _ownedNode;
+  late FocusNode _node;
   bool _focused = false;
-
-  bool get _ownsNode => widget.focusNode == null;
 
   @override
   void initState() {
     super.initState();
-    _node = widget.focusNode ?? FocusNode();
+    _attachNode(widget.focusNode);
+  }
+
+  void _attachNode(FocusNode? external) {
+    if (external != null) {
+      _node = external;
+    } else {
+      _ownedNode = FocusNode();
+      _node = _ownedNode!;
+    }
     _node.addListener(_onFocusChange);
+    _focused = _node.hasFocus;
+  }
+
+  @override
+  void didUpdateWidget(covariant TvTextField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.focusNode != widget.focusNode) {
+      _node.removeListener(_onFocusChange);
+      _ownedNode?.dispose();
+      _ownedNode = null;
+      _attachNode(widget.focusNode);
+    }
   }
 
   @override
   void dispose() {
     _node.removeListener(_onFocusChange);
-    if (_ownsNode) _node.dispose();
+    _ownedNode?.dispose();
+    _ownedNode = null;
     super.dispose();
   }
 
   void _onFocusChange() {
+    if (!mounted) return;
     final f = _node.hasFocus;
     if (f != _focused) setState(() => _focused = f);
   }
@@ -66,21 +89,14 @@ class _TvTextFieldState extends State<TvTextField> {
     return FocusTraversalOrder(
       order: NumericFocusOrder(widget.traversalOrder),
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 150),
+        duration: AppMotion.effectiveDuration(context, AppMotion.fast),
         decoration: BoxDecoration(
+          color: cs.surfaceContainerHighest,
           borderRadius: BorderRadius.circular(TvHomeLayout.cardRadius),
           border: Border.all(
             color: _focused ? cs.primary : cs.outline.withValues(alpha: 0.5),
             width: _focused ? 3 : 1,
           ),
-          boxShadow: _focused
-              ? [
-                  BoxShadow(
-                    color: cs.primaryContainer.withValues(alpha: 0.5),
-                    blurRadius: TvHomeLayout.focusGlowBlur / 2,
-                  ),
-                ]
-              : const [],
         ),
         child: TextField(
           controller: widget.controller,
@@ -94,7 +110,13 @@ class _TvTextFieldState extends State<TvTextField> {
           decoration: InputDecoration(
             labelText: widget.labelText,
             hintText: widget.hintText,
+            filled: false,
             border: InputBorder.none,
+            enabledBorder: InputBorder.none,
+            focusedBorder: InputBorder.none,
+            disabledBorder: InputBorder.none,
+            errorBorder: InputBorder.none,
+            focusedErrorBorder: InputBorder.none,
             contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
             labelStyle: textTheme.titleSmall,
             hintStyle: textTheme.bodyLarge?.copyWith(

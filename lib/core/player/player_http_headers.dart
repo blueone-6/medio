@@ -38,12 +38,14 @@ extension PlayerPlaybackHttpHeaders on Player {
     if (platform is! native.NativePlayer) return;
 
     if (headers == null || headers.isEmpty) {
-      await platform.setProperty('referrer', '');
-      await platform.setProperty('user-agent', '');
-      await platform.setProperty('http-header-fields', '');
-      await platform.setProperty('demuxer-lavf-o', '');
-      await platform.setProperty('demuxer-lavf-probesize', '');
-      await platform.setProperty('demuxer-lavf-analyzeduration', '');
+      await Future.wait([
+        platform.setProperty('referrer', ''),
+        platform.setProperty('user-agent', ''),
+        platform.setProperty('http-header-fields', ''),
+        platform.setProperty('demuxer-lavf-o', ''),
+        platform.setProperty('demuxer-lavf-probesize', ''),
+        platform.setProperty('demuxer-lavf-analyzeduration', ''),
+      ]);
       return;
     }
 
@@ -61,14 +63,16 @@ extension PlayerPlaybackHttpHeaders on Player {
     // Quark's CDN rejects requests with a `Referer` (403 Referer ACL), so a
     // provider switch (115 → quark) must clear any previously set referrer
     // instead of leaving the stale 115 value in place.
-    await platform.setProperty('referrer', referer.isNotEmpty ? referer : '');
-    await platform.setProperty('user-agent', ua);
-    await platform.setProperty('http-header-fields', headerBlock);
     // Do not use stream-lavf-o=headers=… — mpv splits lavf options on commas and
     // Referer URLs contain colons, which breaks header injection for external CDNs.
-    await platform.setProperty('demuxer-lavf-o', '');
-    await platform.setProperty('demuxer-lavf-probesize', '');
-    await platform.setProperty('demuxer-lavf-analyzeduration', '');
+    await Future.wait([
+      platform.setProperty('referrer', referer.isNotEmpty ? referer : ''),
+      platform.setProperty('user-agent', ua),
+      platform.setProperty('http-header-fields', headerBlock),
+      platform.setProperty('demuxer-lavf-o', ''),
+      platform.setProperty('demuxer-lavf-probesize', ''),
+      platform.setProperty('demuxer-lavf-analyzeduration', ''),
+    ]);
   }
 
   /// Android: prefer audiotrack output (OpenSL can fail silently on some OEM builds).
@@ -80,6 +84,14 @@ extension PlayerPlaybackHttpHeaders on Player {
   }
 
   /// Smaller probe window for Emby proxy streams (fallback path).
+  ///
+  /// `probesize` bounds how many bytes libavformat reads before it reports the
+  /// stream layout; `analyzeduration` bounds how much *media time* it studies.
+  /// The default analyse window is measured in seconds of media, which on a
+  /// 4K remux means megabytes and hundreds of milliseconds before the first
+  /// frame. Both are safe to shrink for Matroska/MP4, whose headers are at the
+  /// front of the file (and for the localhost netdisk relay, whose "network"
+  /// is the loopback, so tiny reads are not exposed to real RTTs).
   Future<void> applyStreamProbeTuning({required bool enabled}) async {
     if (kIsWeb) return;
     // Tiny probes often fail on Android's network stack; desktop can keep the fast path.
@@ -89,11 +101,15 @@ extension PlayerPlaybackHttpHeaders on Player {
     final platform = this.platform;
     if (platform is! native.NativePlayer) return;
     if (enabled) {
-      await platform.setProperty('demuxer-lavf-probesize', '65536');
-      await platform.setProperty('demuxer-lavf-analyzeduration', '1');
-    } else if (!enabled) {
-      await platform.setProperty('demuxer-lavf-probesize', '');
-      await platform.setProperty('demuxer-lavf-analyzeduration', '');
+      await Future.wait([
+        platform.setProperty('demuxer-lavf-probesize', '262144'),
+        platform.setProperty('demuxer-lavf-analyzeduration', '0.1'),
+      ]);
+    } else {
+      await Future.wait([
+        platform.setProperty('demuxer-lavf-probesize', ''),
+        platform.setProperty('demuxer-lavf-analyzeduration', ''),
+      ]);
     }
   }
 
@@ -114,34 +130,51 @@ extension PlayerPlaybackHttpHeaders on Player {
     final platform = this.platform;
     if (platform is! native.NativePlayer) return;
     if (!enabled) {
-      await platform.setProperty('cache', 'auto');
-      await platform.setProperty('cache-secs', '');
-      await platform.setProperty('demuxer-max-bytes', '');
-      await platform.setProperty('demuxer-readahead-secs', '');
-      await platform.setProperty('stream-lavf-o', '');
+      await Future.wait([
+        platform.setProperty('cache', 'auto'),
+        platform.setProperty('cache-secs', ''),
+        platform.setProperty('demuxer-max-bytes', ''),
+        platform.setProperty('demuxer-readahead-secs', ''),
+        platform.setProperty('cache-on-disk', ''),
+        platform.setProperty('cache-pause-initial', ''),
+        platform.setProperty('cache-pause-wait', ''),
+        platform.setProperty('hr-seek', ''),
+        platform.setProperty('hr-seek-framedrop', ''),
+        platform.setProperty('demuxer-max-back-bytes', ''),
+        platform.setProperty('stream-lavf-o', ''),
+      ]);
       return;
     }
-    await platform.setProperty('cache', 'yes');
-    await platform.setProperty('cache-secs', cacheSecs.toString());
-    await platform.setProperty('demuxer-max-bytes', demuxerMaxBytes);
-    await platform.setProperty('demuxer-readahead-secs', demuxerReadaheadSecs.toString());
-    // Allow seeking within the demuxer cache so that rewind/fast-forward
-    // seeks both audio and video together. Without this, seeking on remote
-    // HTTP streams can desync A/V (video seeks but audio doesn't, causing
-    // the video to fast-forward to catch up with the audio).
-    await platform.setProperty('demuxer-seekable-cache', 'yes');
-    // Network timeout: go-emby2openlist can take up to 10s to resolve strm
-    // URLs (e.g. MoviePilot P115StrmHelper). Default mpv timeout is too short,
-    // causing 'Failed to open' before the 307 redirect arrives.
-    await platform.setProperty('network-timeout', '60');
-    // Reconnect transient CDN drops at libavformat's HTTP layer (this path is
-    // for non-proxied Emby-hosted streams; netdisk CDNs go through
-    // NetdiskTransport, which owns its own upstream retry). Values carry no
-    // commas, so the stream-lavf-o comma-splitting trap (see line above) does
-    // not apply.
-    await platform.setProperty(
-      'stream-lavf-o',
-      'reconnect=1,reconnect_streamed=1,reconnect_delay_max=7',
-    );
+    // Batch all independent libmpv property writes in parallel:
+    // - `cache-on-disk=no`: NetdiskTransport already persists blocks on disk;
+    //   avoid double disk writes on the first-byte path.
+    // - `cache-pause-initial=yes` + `cache-pause-wait=0.35`: wait briefly for a
+    //   small decoded cushion after open/seek so playback does not stutter
+    //   while keeping seek/startup wait crisp.
+    // - `hr-seek=no` + `hr-seek-framedrop=yes`: default to fast keyframe seeks
+    //   (matching Android/TV ExoPlayer `CLOSEST_SYNC`) instead of decoding and
+    //   discarding seconds of 4K frames from the prior keyframe; short nudges
+    //   (< 15 s) temporarily enable exact seek in PlayerScreen.
+    // - `demuxer-max-back-bytes=96M` + `demuxer-seekable-cache=yes`: keep
+    //   recent audio+video in RAM for instant rewind without CDN re-fetches.
+    await Future.wait([
+      platform.setProperty('cache', 'yes'),
+      platform.setProperty('cache-secs', cacheSecs.toString()),
+      platform.setProperty('demuxer-max-bytes', demuxerMaxBytes),
+      platform.setProperty(
+          'demuxer-readahead-secs', demuxerReadaheadSecs.toString()),
+      platform.setProperty('cache-on-disk', 'no'),
+      platform.setProperty('cache-pause-initial', 'yes'),
+      platform.setProperty('cache-pause-wait', '0.5'),
+      platform.setProperty('hr-seek', 'no'),
+      platform.setProperty('hr-seek-framedrop', 'yes'),
+      platform.setProperty('demuxer-max-back-bytes', '96M'),
+      platform.setProperty('demuxer-seekable-cache', 'yes'),
+      platform.setProperty('network-timeout', '60'),
+      platform.setProperty(
+        'stream-lavf-o',
+        'reconnect=1,reconnect_streamed=1,reconnect_delay_max=7,multiple_requests=1',
+      ),
+    ]);
   }
 }

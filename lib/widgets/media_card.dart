@@ -1,16 +1,15 @@
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../config/app_config.dart';
 import '../core/layout/platform_layout.dart';
-import '../core/tv/tv_remote_actions.dart';
 import '../core/theme/app_colors.dart';
 import '../core/theme/app_motion.dart';
 import '../core/theme/app_text.dart';
 import '../models/emby/emby_media_item.dart';
 import 'media_badges.dart';
 import 'poster_badge.dart';
+import 'poster_focus_scale.dart';
 import 'poster_skeleton.dart';
 
 double mediaCardBodyMediumLineHeight(BuildContext context) {
@@ -198,9 +197,13 @@ class _EmbyPosterHoverInteractorState extends State<_EmbyPosterHoverInteractor> 
                           : null,
                     ),
                     onTap: widget.onPlay,
-                    child: const Padding(
-                      padding: EdgeInsets.all(6),
-                      child: Icon(Icons.play_arrow, color: Colors.white, size: 30),
+                    child: Padding(
+                      padding: const EdgeInsets.all(6),
+                      child: Icon(
+                        Icons.play_arrow,
+                        color: _hoverPlay ? colors.onPlayAction : Colors.white,
+                        size: 30,
+                      ),
                     ),
                   ),
                 ),
@@ -389,7 +392,7 @@ class MediaCard extends StatelessWidget {
     // 指针 / 遥控器输入下，聚焦或悬停时海报放大（Netflix/Plex 风格）。
     final modality = context.inputModality;
     if (modality == InputModality.pointer || modality == InputModality.dpad) {
-      poster = _PosterFocusScale(child: poster);
+      poster = PosterFocusScale(child: poster);
     }
     return poster;
   }
@@ -574,71 +577,6 @@ class MediaCard extends StatelessWidget {
       onTap: onOpenDetail,
       borderRadius: BorderRadius.circular(12),
       child: column,
-    );
-  }
-}
-
-/// 海报聚焦/悬停放大（指针 + 遥控器）。聚焦时叠加柔和投影描边。
-class _PosterFocusScale extends StatefulWidget {
-  const _PosterFocusScale({required this.child});
-
-  final Widget child;
-
-  @override
-  State<_PosterFocusScale> createState() => _PosterFocusScaleState();
-}
-
-class _PosterFocusScaleState extends State<_PosterFocusScale> {
-  bool _hover = false;
-  bool _focused = false;
-
-  bool get _active => _hover || _focused;
-
-  @override
-  Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    return MouseRegion(
-      onEnter: (_) => setState(() => _hover = true),
-      onExit: (_) => setState(() => _hover = false),
-      child: Focus(
-        onFocusChange: (f) => setState(() => _focused = f),
-        onKeyEvent: (node, event) {
-          if (event is! KeyDownEvent) return KeyEventResult.ignored;
-          if (TvRemoteSelectKeys.isSelect(event.logicalKey)) {
-            Actions.invoke(context, const ActivateIntent());
-            return KeyEventResult.handled;
-          }
-          return KeyEventResult.ignored;
-        },
-        child: AnimatedScale(
-          scale: _active ? 1.05 : 1.0,
-          duration: AppMotion.fast,
-          curve: AppMotion.emphasized,
-          child: AnimatedContainer(
-            duration: AppMotion.fast,
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(12),
-              boxShadow: _active
-                  ? [
-                      BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.35),
-                        blurRadius: 16,
-                        offset: const Offset(0, 6),
-                      ),
-                    ]
-                  : const [],
-            ),
-            foregroundDecoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(
-                color: _focused ? cs.primary : Colors.transparent,
-                width: 2.5,
-              ),
-            ),
-            child: widget.child,
-          ),
-        ),
-      ),
     );
   }
 }

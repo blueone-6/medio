@@ -20,6 +20,8 @@ class AmbientBackground extends StatelessWidget {
     if (!enabled) return child;
 
     final cs = Theme.of(context).colorScheme;
+    // Preserve true pixel-off black on OLED themes (#000000).
+    if (cs.surface == Colors.black) return child;
     final grainAlpha = cs.brightness == Brightness.dark ? 0.028 : 0.022;
 
     return Stack(

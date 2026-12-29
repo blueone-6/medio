@@ -77,59 +77,83 @@ class HomeHubSectionListNotifier extends Notifier<HomeHubSectionListState> {
   List<String> _orderedSeeds = [];
   int _libIndex = 0;
   int _startIndex = 0;
+  int _generation = 0;
+  bool _prefetching = false;
 
   @override
   HomeHubSectionListState build() {
-    Future.microtask(refresh);
+    Future.microtask(() {
+      if (ref.mounted) refresh();
+    });
     return const HomeHubSectionListState(isLoading: true);
   }
 
   Future<void> refresh() async {
+    final gen = ++_generation;
+    _prefetching = false;
     _seen.clear();
     _libIndex = 0;
     _startIndex = 0;
     _orderedSeeds = [];
     state = const HomeHubSectionListState(isLoading: true);
     if (section == 'recent') {
-      await _loadRecent();
+      await _loadRecent(gen);
       return;
     }
-    await _loadNextBatch(append: false);
-    await _prefetchIfSparse();
+    await _loadNextBatch(append: false, generation: gen);
+    if (!ref.mounted || gen != _generation) return;
+    await _prefetchIfSparse(gen);
   }
 
   Future<void> loadMore() async {
     if (section == 'recent') return;
-    if (state.isLoading || state.isLoadingMore || !state.hasMore) return;
+    if (_prefetching || state.isLoading || state.isLoadingMore || !state.hasMore) {
+      return;
+    }
+    final gen = _generation;
     state = state.copyWith(isLoadingMore: true, error: null);
-    await _loadNextBatch(append: true);
+    await _loadNextBatch(append: true, generation: gen);
   }
 
-  Future<void> _loadRecent() async {
+  Future<void> _loadRecent(int gen) async {
     try {
       final list = await ref.read(embyResumeProvider.future);
+      if (!ref.mounted || gen != _generation) return;
       state = HomeHubSectionListState(items: list, hasMore: false, isLoading: false);
     } catch (e) {
+      if (!ref.mounted || gen != _generation) return;
       state = HomeHubSectionListState(isLoading: false, error: e);
     }
   }
 
-  Future<void> _prefetchIfSparse() async {
+  Future<void> _prefetchIfSparse(int gen) async {
     if (state.error != null || !state.hasMore) return;
-    var extra = 0;
-    while (state.hasMore &&
-        state.items.length < _prefetchMinItems &&
-        extra < _prefetchMaxExtraPages) {
-      extra++;
-      await _loadNextBatch(append: true);
-      if (state.error != null) break;
+    _prefetching = true;
+    try {
+      var extra = 0;
+      while (ref.mounted &&
+          gen == _generation &&
+          state.hasMore &&
+          state.items.length < _prefetchMinItems &&
+          extra < _prefetchMaxExtraPages) {
+        extra++;
+        state = state.copyWith(isLoadingMore: true, error: null);
+        await _loadNextBatch(append: true, generation: gen);
+        if (!ref.mounted || gen != _generation || state.error != null) break;
+      }
+    } finally {
+      if (gen == _generation) _prefetching = false;
     }
   }
 
-  Future<void> _loadNextBatch({required bool append}) async {
+  Future<void> _loadNextBatch({
+    required bool append,
+    required int generation,
+  }) async {
     try {
       if (_orderedSeeds.isEmpty) {
         final libs = await ref.read(embyLibrariesProvider.future);
+        if (!ref.mounted || generation != _generation) return;
         final seeds = seedParentIdsFromLibraries(libs);
         if (seeds.isEmpty) {
           state = HomeHubSectionListState(
@@ -159,6 +183,7 @@ class HomeHubSectionListNotifier extends Notifier<HomeHubSectionListState> {
           sortBy: 'SortName',
           sortOrder: 'Ascending',
         );
+        if (!ref.mounted || generation != _generation) return;
 
         if (raw.isEmpty) {
           _libIndex++;
@@ -188,6 +213,7 @@ class HomeHubSectionListNotifier extends Notifier<HomeHubSectionListState> {
         isLoadingMore: false,
       );
     } catch (e) {
+      if (!ref.mounted || generation != _generation) return;
       state = state.copyWith(
         isLoading: false,
         isLoadingMore: false,

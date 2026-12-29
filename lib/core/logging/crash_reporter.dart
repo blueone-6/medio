@@ -74,6 +74,7 @@ class CrashReporter {
         _logDir = Directory('${support.path}${Platform.pathSeparator}${AppConfig.logDirectoryName}');
         await _logDir!.create(recursive: true);
       }
+      await _purgeExpired();
       _rotateIfNeededSync();
     } catch (e, st) {
       _logDir = null;
@@ -139,7 +140,8 @@ class CrashReporter {
     final device = kIsWeb
         ? 'web'
         : '${Platform.operatingSystem} ${Platform.operatingSystemVersion}';
-    final msg = message ?? error.toString();
+    final msg = AppLog.redactText(message ?? error.toString());
+    final safeStack = AppLog.redactText(stack.toString());
     final ts = DateTime.now().toUtc();
 
     final block = StringBuffer()
@@ -148,7 +150,7 @@ class CrashReporter {
           'platform=${session.platform} device=$device')
       ..writeln('message=$msg')
       ..writeln('stack:')
-      ..writeln(stack)
+      ..writeln(safeStack)
       ..writeln(_crashEnd);
 
     _appendSync(block.toString());
@@ -188,8 +190,9 @@ class CrashReporter {
     } else {
       for (final f in files) {
         body.writeln('----- ${f.uri.pathSegments.last} -----');
-        body.write(await f.readAsString());
-        if (!body.toString().endsWith('\n')) body.writeln();
+        final content = await f.readAsString();
+        body.write(content);
+        if (content.isNotEmpty && !content.endsWith('\n')) body.writeln();
         body.writeln();
       }
     }
@@ -199,7 +202,7 @@ class CrashReporter {
     final out = File(
       '${tempDir.path}${Platform.pathSeparator}media_client_crash_$stamp.txt',
     );
-    await out.writeAsString(body.toString());
+    await out.writeAsString(AppLog.redactForExport(body.toString()));
     return out;
   }
 
@@ -319,6 +322,25 @@ class CrashReporter {
     _activeDate = today;
   }
 
+  Future<void> _purgeExpired() async {
+    final dir = _logDir;
+    if (dir == null || !await dir.exists()) return;
+    final cutoff =
+        DateTime.now().subtract(const Duration(days: AppLog.retentionDays));
+    await for (final entity in dir.list()) {
+      if (entity is! File) continue;
+      final name = entity.uri.pathSegments.last;
+      if (!name.startsWith(_filePrefix) || !name.endsWith('.log')) continue;
+      final datePart = name.substring(_filePrefix.length, name.length - 4);
+      final parsed = DateTime.tryParse(datePart);
+      if (parsed != null && parsed.isBefore(cutoff)) {
+        try {
+          await entity.delete();
+        } catch (_) {}
+      }
+    }
+  }
+
   void _trimIfOversizedSync() {
     final dir = _logDir;
     final date = _activeDate;
@@ -331,9 +353,10 @@ class CrashReporter {
     if (len <= _maxFileBytes) return;
 
     final content = file.readAsStringSync();
-    final keepFrom = content.length > _maxFileBytes ~/ 2
-        ? content.length - (_maxFileBytes ~/ 2)
-        : 0;
+    // Estimate how many code units correspond to half the byte cap, handling
+    // multi-byte UTF-8 (e.g. Chinese logs where 1 code unit ≈ 3 bytes).
+    final targetChars = (content.length * (_maxFileBytes ~/ 2)) ~/ len;
+    final keepFrom = (content.length - targetChars).clamp(0, content.length);
     final trimmed = content.substring(keepFrom);
     final notice =
         '===== CRASH LOG TRUNCATED ${DateTime.now().toIso8601String()} '

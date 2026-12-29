@@ -1,7 +1,7 @@
 import 'package:dio/dio.dart';
 
 import '../config/app_config.dart';
-import '../core/player/external_cdn_headers.dart';
+import '../integrations/mp_facade.dart';
 
 Dio? _redirectDio;
 
@@ -15,8 +15,14 @@ Dio get _dio {
   return _redirectDio!;
 }
 
+/// Default max hops for Emby `/stream` redirect chains (server-side redirect
+/// plugins may insert one or two intermediate hops before the final CDN URL).
 const playbackRedirectMaxHops = 5;
 
+/// Resolves a single HTTP redirect (307/302/…) without following further hops.
+///
+/// Uses GET (not HEAD) because go-emby2openlist / Emby stream endpoints often
+/// only emit 307 on GET.
 Future<String> resolveHttpRedirectUrl(
   String url, {
   Map<String, String>? requestHeaders,
@@ -28,6 +34,11 @@ Future<String> resolveHttpRedirectUrl(
   );
 }
 
+/// Follows Emby `/stream` redirect hops without downloading media.
+///
+/// Applies [remapUrl] before each hop so docker-internal targets can be
+/// rewritten to user-configured public URLs. Stops early when the integration
+/// recognises a terminal external-CDN URL or no further redirect is returned.
 Future<String> resolvePlaybackRedirectChain(
   String url, {
   Map<String, String>? requestHeaders,
@@ -41,20 +52,53 @@ Future<String> resolvePlaybackRedirectChain(
   // credentials (X-Emby-Token / CDN headers).
 
   var current = url;
+  var activeHeaders = requestHeaders == null
+      ? null
+      : Map<String, String>.from(requestHeaders);
   for (var hop = 0; hop < maxHops; hop++) {
     if (remapUrl != null) {
       current = remapUrl(current);
     }
-    if (isExternalCdnPlaybackUrl(current)) return current;
+    if (MpFacade.instance.isExternalCdnUrl(current)) return current;
 
     final next = await _fetchRedirectLocation(dio, current,
-        requestHeaders: requestHeaders);
+        requestHeaders: activeHeaders);
     if (next == null || next == current) return current;
+    if (activeHeaders != null && !_isSameOrigin(current, next)) {
+      activeHeaders = _stripSensitiveHeaders(activeHeaders);
+    }
     current = next;
-    if (isExternalCdnPlaybackUrl(current)) return current;
+    if (MpFacade.instance.isExternalCdnUrl(current)) return current;
   }
 
   return remapUrl != null ? remapUrl(current) : current;
+}
+
+bool _isSameOrigin(String a, String b) {
+  final ua = Uri.tryParse(a);
+  final ub = Uri.tryParse(b);
+  if (ua == null || ub == null) return false;
+  return ua.scheme.toLowerCase() == ub.scheme.toLowerCase() &&
+      ua.host.toLowerCase() == ub.host.toLowerCase() &&
+      ua.port == ub.port;
+}
+
+Map<String, String> _stripSensitiveHeaders(Map<String, String> headers) {
+  const sensitive = {
+    'authorization',
+    'x-emby-token',
+    'x-emby-authorization',
+    'x-mediabrowser-token',
+    'x-api-key',
+    'cookie',
+  };
+  final out = <String, String>{};
+  for (final entry in headers.entries) {
+    if (!sensitive.contains(entry.key.toLowerCase())) {
+      out[entry.key] = entry.value;
+    }
+  }
+  return out;
 }
 
 Future<String?> _fetchRedirectLocation(
@@ -92,7 +136,12 @@ Future<String?> _fetchRedirectLocation(
       ),
     );
     final loc = pickLocation(res);
-    final sub = res.data?.stream.listen((_) {});
+    // Close the response body without following the redirect to CDN.
+    final sub = res.data?.stream.listen(
+      (_) {},
+      onError: (_) {},
+      cancelOnError: true,
+    );
     await sub?.cancel();
     if (loc != null) return loc;
   } on DioException catch (e) {
@@ -103,9 +152,13 @@ Future<String?> _fetchRedirectLocation(
   return null;
 }
 
-String _absolutize(String base, String location) {
+String? _absolutize(String base, String location) {
   if (location.startsWith('http://') || location.startsWith('https://')) {
     return location;
   }
-  return Uri.parse(base).resolve(location).toString();
+  try {
+    return Uri.parse(base).resolve(location).toString();
+  } on FormatException {
+    return null;
+  }
 }

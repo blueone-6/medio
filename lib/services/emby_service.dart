@@ -1,5 +1,6 @@
 import 'package:dio/dio.dart';
-import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, visibleForTesting;
 
 import '../core/layout/platform_layout.dart';
 import '../config/app_config.dart';
@@ -7,17 +8,22 @@ import '../core/logging/app_log.dart';
 import '../core/api/api_client.dart';
 import '../core/api/api_exception.dart';
 import '../core/api/api_interceptor.dart';
+import '../models/emby/emby_chapter.dart';
 import '../models/emby/emby_device_profile.dart';
 import '../models/emby/emby_library.dart';
 import '../models/emby/emby_media_item.dart';
 import '../models/emby/emby_person.dart';
 import '../models/emby/emby_playback_info.dart';
 import '../models/emby/emby_search_result.dart';
+import '../models/emby/emby_session.dart';
 import '../models/emby/emby_user.dart';
 import '../utils/emby_item_type.dart';
 import '../utils/emby_server_url.dart';
 import '../core/player/external_cdn_headers.dart';
 import '../core/player/netdisk_types.dart';
+import '../core/player/playback_prewarm.dart';
+import '../core/player/series_watch_anchor.dart';
+import '../integrations/mp_facade.dart';
 import '../utils/playback_http_headers.dart';
 import '../utils/stream_redirect.dart';
 import 'settings_service.dart';
@@ -27,18 +33,35 @@ typedef EmbyItemsPage = ({List<EmbyMediaItem> items, int total});
 
 /// Emby REST client (paths relative to `{server}/emby`).
 class EmbyService {
-  EmbyService(this._settings) : _dio = createDio();
+  EmbyService(
+    this._settings, {
+    void Function()? onUnauthorized,
+    Duration unauthorizedCooldown = const Duration(seconds: 15),
+    DateTime Function()? clock,
+  }) {
+    _authCircuitBreaker = Auth401CircuitBreakerInterceptor(
+      cooldown: unauthorizedCooldown,
+      onUnauthorized: onUnauthorized,
+      clock: clock,
+    );
+    _dio = createDio(extraInterceptors: [_authCircuitBreaker]);
+  }
 
   final SettingsService _settings;
-  final Dio _dio;
+  late final Auth401CircuitBreakerInterceptor _authCircuitBreaker;
+  late final Dio _dio;
 
   String get _embyRoot {
     final base = _settings.embyServerUrl?.trim();
     if (base == null || base.isEmpty) {
       throw ApiException('Emby server URL not configured');
     }
-    final uri = Uri.parse(base.endsWith('/') ? base.substring(0, base.length - 1) : base);
-    return '${uri.scheme}://${uri.host}${uri.hasPort ? ':${uri.port}' : ''}${uri.path}/emby';
+    return embyApiRootForServerUrl(base);
+  }
+
+  void close({bool force = false}) {
+    _subtitleCache.clear();
+    _dio.close(force: force);
   }
 
   Map<String, String> _authHeaders() {
@@ -157,6 +180,11 @@ class EmbyService {
       await _settings.setEmbyAccessToken(access);
       await _settings.setEmbyUserId(user.id);
       await _settings.setEmbyUserName(user.name);
+      _authCircuitBreaker.reset();
+      // A (re)login can point at another server/user: stale warm entries and
+      // cached subtitles would hand the player another account's data.
+      PlaybackPrewarm.clear();
+      _subtitleCache.clear();
     } on DioException catch (e) {
       throwApiException(e);
     }
@@ -164,7 +192,7 @@ class EmbyService {
 
   Future<List<EmbyLibrary>> getUserViews() async {
     final userId = _settings.embyUserId;
-    if (userId == null) throw ApiException('Not logged in');
+    if (userId == null) throw ApiException('Not logged in', statusCode: 401);
     _dio.options.baseUrl = _embyRoot;
     try {
       final res = await _dio.get<Map<String, dynamic>>(
@@ -172,7 +200,10 @@ class EmbyService {
         options: Options(headers: await _embyRequestHeaders()),
       );
       final items = res.data?['Items'] as List<dynamic>? ?? [];
-      return items.map((e) => EmbyLibrary.fromJson(e as Map<String, dynamic>)).toList();
+      return items
+          .whereType<Map>()
+          .map((e) => EmbyLibrary.fromJson(Map<String, dynamic>.from(e)))
+          .toList();
     } on DioException catch (e) {
       throwApiException(e);
     }
@@ -233,7 +264,7 @@ class EmbyService {
     bool enableUserData = false,
   }) async {
     final userId = _settings.embyUserId;
-    if (userId == null) throw ApiException('Not logged in');
+    if (userId == null) throw ApiException('Not logged in', statusCode: 401);
     _dio.options.baseUrl = _embyRoot;
     try {
       final res = await _dio.get<Map<String, dynamic>>(
@@ -255,8 +286,10 @@ class EmbyService {
         options: Options(headers: await _embyRequestHeaders()),
       );
       final items = res.data?['Items'] as List<dynamic>? ?? [];
-      final parsed =
-          items.map((e) => EmbyMediaItem.fromJson(e as Map<String, dynamic>)).toList();
+      final parsed = items
+          .whereType<Map>()
+          .map((e) => EmbyMediaItem.fromJson(Map<String, dynamic>.from(e)))
+          .toList();
       final total = (res.data?['TotalRecordCount'] as num?)?.toInt() ?? parsed.length;
       return (items: parsed, total: total);
     } on DioException catch (e) {
@@ -304,7 +337,7 @@ class EmbyService {
 
   Future<List<EmbyMediaItem>> _getLatestInParent(String parentId, {int limit = 8}) async {
     final userId = _settings.embyUserId;
-    if (userId == null) throw ApiException('Not logged in');
+    if (userId == null) throw ApiException('Not logged in', statusCode: 401);
     _dio.options.baseUrl = _embyRoot;
     try {
       final res = await _dio.get<List<dynamic>>(
@@ -317,7 +350,10 @@ class EmbyService {
         options: Options(headers: await _embyRequestHeaders()),
       );
       final items = res.data ?? [];
-      return items.map((e) => EmbyMediaItem.fromJson(e as Map<String, dynamic>)).toList();
+      return items
+          .whereType<Map>()
+          .map((e) => EmbyMediaItem.fromJson(Map<String, dynamic>.from(e)))
+          .toList();
     } on DioException catch (e) {
       throwApiException(e);
     }
@@ -380,7 +416,7 @@ class EmbyService {
 
   Future<List<EmbyMediaItem>> getLatest({int limit = 24}) async {
     final userId = _settings.embyUserId;
-    if (userId == null) throw ApiException('Not logged in');
+    if (userId == null) throw ApiException('Not logged in', statusCode: 401);
     _dio.options.baseUrl = _embyRoot;
     try {
       final res = await _dio.get<List<dynamic>>(
@@ -392,7 +428,10 @@ class EmbyService {
         options: Options(headers: await _embyRequestHeaders()),
       );
       final items = res.data ?? [];
-      return items.map((e) => EmbyMediaItem.fromJson(e as Map<String, dynamic>)).toList();
+      return items
+          .whereType<Map>()
+          .map((e) => EmbyMediaItem.fromJson(Map<String, dynamic>.from(e)))
+          .toList();
     } on DioException catch (e) {
       throwApiException(e);
     }
@@ -401,7 +440,7 @@ class EmbyService {
   /// 最近入库的分集（按 DateCreated 倒序），用于识别哪些剧集有新集数入库。
   Future<List<EmbyMediaItem>> getLatestEpisodes({int limit = 50}) async {
     final userId = _settings.embyUserId;
-    if (userId == null) throw ApiException('Not logged in');
+    if (userId == null) throw ApiException('Not logged in', statusCode: 401);
     _dio.options.baseUrl = _embyRoot;
     try {
       final res = await _dio.get<Map<String, dynamic>>(
@@ -417,22 +456,30 @@ class EmbyService {
         options: Options(headers: await _embyRequestHeaders()),
       );
       final items = res.data?['Items'] as List<dynamic>? ?? [];
-      return items.map((e) => EmbyMediaItem.fromJson(e as Map<String, dynamic>)).toList();
+      return items
+          .whereType<Map>()
+          .map((e) => EmbyMediaItem.fromJson(Map<String, dynamic>.from(e)))
+          .toList();
     } on DioException catch (e) {
       throwApiException(e);
     }
   }
 
+  /// `getResume` 查询字段：显式包含 `UserDataLastPlayedDate`，确保 Emby 4.9+
+  /// 在 `UserData` 中返回 `LastPlayedDate`，避免客户端排序全为 `null`。
+  @visibleForTesting
+  static const String resumeFields =
+      'Overview,PrimaryImageTag,BackdropImageTags,UserData,'
+      'UserDataLastPlayedDate,CommunityRating,ProductionYear,'
+      'RunTimeTicks,SeriesName,SeasonName,ParentIndexNumber,IndexNumber,ImageTags,'
+      'SeriesId,SeriesPrimaryImageTag,$_streamSpecFields';
+
   /// “继续观看 / 最近播放” — Emby 文档要求以**用户**身份认证；部分版本在缺少
   /// [EnableUserData] 或 [IncludeItemTypes] 时 `/Items/Resume` 会返回空列表。
-  /// 若仍为空，则回退到 `/Items?Recursive=true&Filters=IsResumable`（与网页常用查询一致）。
   Future<List<EmbyMediaItem>> getResume({int limit = 30}) async {
     final userId = _settings.embyUserId;
-    if (userId == null) throw ApiException('Not logged in');
+    if (userId == null) throw ApiException('Not logged in', statusCode: 401);
     _dio.options.baseUrl = _embyRoot;
-    const resumeFields = 'Overview,PrimaryImageTag,BackdropImageTags,UserData,CommunityRating,ProductionYear,'
-        'RunTimeTicks,SeriesName,SeasonName,ParentIndexNumber,IndexNumber,ImageTags,'
-        'SeriesId,SeriesPrimaryImageTag,$_streamSpecFields';
     try {
       // 1. 获取"可续播"项目（部分观看 / Continue Watching）
       final resumableRes = await _dio.get<dynamic>(
@@ -462,22 +509,10 @@ class EmbyService {
         },
         options: Options(headers: await _embyRequestHeaders()),
       );
-      final played = _parseUserItemsPayload(playedRes);
+      final played = _parseUserItemsPayload(playedRes.data);
 
-      // 3. 合并两个列表：可续播放前面，已看完放后面，按 ID 去重
-      final seen = <String>{};
-      final merged = <EmbyMediaItem>[];
-      for (final item in [...resumable, ...played]) {
-        if (seen.add(item.id)) {
-          merged.add(item);
-        }
-      }
-
-      // 4. 统一按 DatePlayed 降序排列
-      merged.sort(_compareLastPlayedDesc);
-
-      if (merged.length <= limit) return merged;
-      return merged.sublist(0, limit);
+      // 3. 合并去重并稳定按 DatePlayed 降序排列
+      return mergeAndSortResumeItems(resumable, played, limit: limit);
     } on DioException catch (e) {
       throwApiException(e);
     }
@@ -503,7 +538,7 @@ class EmbyService {
   /// Returns the "Next Up" episode for a given series, or null if none.
   Future<EmbyMediaItem?> getNextUpForSeries(String seriesId) async {
     final userId = _settings.embyUserId;
-    if (userId == null) throw ApiException('Not logged in');
+    if (userId == null) throw ApiException('Not logged in', statusCode: 401);
     _dio.options.baseUrl = _embyRoot;
     try {
       final res = await _dio.get<Map<String, dynamic>>(
@@ -512,17 +547,77 @@ class EmbyService {
           'UserId': userId,
           'SeriesId': seriesId,
           'Limit': 1,
-          'Fields': 'Overview,PrimaryImageTag,BackdropImageTags,UserData,CommunityRating,'
-              'SeriesId,SeriesPrimaryImageTag,SeriesName,SeasonName,ParentIndexNumber,IndexNumber,ImageTags',
+          'EnableUserData': true,
+          'Fields': 'Overview,PrimaryImageTag,BackdropImageTags,UserData,'
+              'UserDataLastPlayedDate,CommunityRating,RunTimeTicks,'
+              'SeriesId,SeasonId,SeriesPrimaryImageTag,SeriesName,SeasonName,'
+              'ParentIndexNumber,IndexNumber,ImageTags',
         },
         options: Options(headers: await _embyRequestHeaders()),
       );
       final items = res.data?['Items'] as List<dynamic>? ?? [];
-      if (items.isEmpty) return null;
-      return EmbyMediaItem.fromJson(items.first as Map<String, dynamic>);
+      final first = items.whereType<Map>().firstOrNull;
+      if (first == null) return null;
+      return EmbyMediaItem.fromJson(Map<String, dynamic>.from(first));
     } on DioException catch (e) {
       throwApiException(e);
     }
+  }
+
+  /// Returns the most recently played episode for [seriesId] according to
+  /// Emby's `DatePlayed` timestamp, or null if no episode has watch history.
+  ///
+  /// Unlike `/Shows/NextUp`, this still returns the finished episode when the
+  /// user has caught up to the latest aired episode or is rewatching.
+  Future<EmbyMediaItem?> getLastPlayedEpisodeForSeries(String seriesId) async {
+    final userId = _settings.embyUserId;
+    if (userId == null) throw ApiException('Not logged in', statusCode: 401);
+    _dio.options.baseUrl = _embyRoot;
+    try {
+      final res = await _dio.get<Map<String, dynamic>>(
+        '/Users/$userId/Items',
+        queryParameters: <String, dynamic>{
+          'ParentId': seriesId,
+          'Recursive': true,
+          'IncludeItemTypes': 'Episode',
+          'SortBy': 'DatePlayed',
+          'SortOrder': 'Descending',
+          'Limit': 1,
+          'EnableUserData': true,
+          'Fields': 'Overview,PrimaryImageTag,BackdropImageTags,UserData,'
+              'UserDataLastPlayedDate,CommunityRating,RunTimeTicks,'
+              'SeriesId,SeasonId,SeriesPrimaryImageTag,SeriesName,SeasonName,'
+              'ParentIndexNumber,IndexNumber,ImageTags',
+        },
+        options: Options(headers: await _embyRequestHeaders()),
+      );
+      final items = _parseUserItemsPayload(res.data);
+      final first = items.firstOrNull;
+      if (first == null || !embyEpisodeHasWatchHistory(first)) return null;
+      return first;
+    } on DioException catch (e) {
+      throwApiException(e);
+    }
+  }
+
+  /// Fetches both Emby `DatePlayed` last-watched episode and `/Shows/NextUp`
+  /// in parallel so series episode auto-locate works reliably even when NextUp
+  /// is empty (caught up) or jumps to an unrelated season.
+  Future<SeriesRemoteWatchState> getSeriesWatchState(String seriesId) async {
+    EmbyMediaItem? lastPlayed;
+    EmbyMediaItem? nextUp;
+    await Future.wait([
+      getLastPlayedEpisodeForSeries(seriesId)
+          .then((v) => lastPlayed = v)
+          .catchError((Object _) => null),
+      getNextUpForSeries(seriesId)
+          .then((v) => nextUp = v)
+          .catchError((Object _) => null),
+    ]);
+    return SeriesRemoteWatchState(
+      lastPlayedEpisode: lastPlayed,
+      nextUpEpisode: nextUp,
+    );
   }
 
   /// First episode of the earliest numbered season (season index greater than 0), else specials / unindexed.
@@ -543,12 +638,12 @@ class EmbyService {
 
   /// Lightweight item fetch for player episode navigation (avoids heavy detail fields).
   static const _playerItemFields = 'RunTimeTicks,SeriesId,SeasonId,SeriesName,SeasonName,'
-      'ParentIndexNumber,IndexNumber,UserData,'
+      'ParentIndexNumber,IndexNumber,UserData,Chapters,'
       '$_streamSpecFields';
 
   Future<EmbyMediaItem> getItemForPlayer(String itemId) async {
     final userId = _settings.embyUserId;
-    if (userId == null) throw ApiException('Not logged in');
+    if (userId == null) throw ApiException('Not logged in', statusCode: 401);
     _dio.options.baseUrl = _embyRoot;
     try {
       final res = await _dio.get<Map<String, dynamic>>(
@@ -566,7 +661,7 @@ class EmbyService {
 
   Future<EmbyMediaItem> getItem(String itemId) async {
     final userId = _settings.embyUserId;
-    if (userId == null) throw ApiException('Not logged in');
+    if (userId == null) throw ApiException('Not logged in', statusCode: 401);
     _dio.options.baseUrl = _embyRoot;
     try {
       final res = await _dio.get<Map<String, dynamic>>(
@@ -589,7 +684,7 @@ class EmbyService {
   /// User playback state (position, played %, resumable flag).
   Future<Map<String, dynamic>?> getUserData(String itemId) async {
     final userId = _settings.embyUserId;
-    if (userId == null) throw ApiException('Not logged in');
+    if (userId == null) throw ApiException('Not logged in', statusCode: 401);
     _dio.options.baseUrl = _embyRoot;
     try {
       final res = await _dio.get<Map<String, dynamic>>(
@@ -605,11 +700,126 @@ class EmbyService {
     }
   }
 
-  /// GET `/stream` with playback headers; follows redirect chain
+  /// 收藏 / 取消收藏（Emby `/Users/{userId}/FavoriteItems/{itemId}`）。
+  Future<bool> setFavorite(String itemId, {required bool isFavorite}) async {
+    final userId = _settings.embyUserId;
+    if (userId == null) throw ApiException('Not logged in', statusCode: 401);
+    _dio.options.baseUrl = _embyRoot;
+    try {
+      final path = '/Users/$userId/FavoriteItems/$itemId';
+      final opts = Options(headers: await _embyRequestHeaders());
+      final res = isFavorite
+          ? await _dio.post<dynamic>(path, options: opts)
+          : await _dio.delete<dynamic>(path, options: opts);
+      final data = res.data;
+      if (data is Map && data['IsFavorite'] is bool) {
+        return data['IsFavorite'] as bool;
+      }
+      return isFavorite;
+    } on DioException catch (e) {
+      throwApiException(e);
+    }
+  }
+
+  /// 标记已看 / 未看（Emby `/Users/{userId}/PlayedItems/{itemId}`）。
+  Future<bool> setPlayed(String itemId, {required bool played}) async {
+    final userId = _settings.embyUserId;
+    if (userId == null) throw ApiException('Not logged in', statusCode: 401);
+    _dio.options.baseUrl = _embyRoot;
+    try {
+      final path = '/Users/$userId/PlayedItems/$itemId';
+      final opts = Options(headers: await _embyRequestHeaders());
+      final res = played
+          ? await _dio.post<dynamic>(path, options: opts)
+          : await _dio.delete<dynamic>(path, options: opts);
+      final data = res.data;
+      if (data is Map && data['Played'] is bool) {
+        return data['Played'] as bool;
+      }
+      return played;
+    } on DioException catch (e) {
+      throwApiException(e);
+    }
+  }
+
+  /// 获取演职员详情（简介、出生日期、出生地、头像）。
+  Future<EmbyMediaItem> getPersonDetail(String personId) async {
+    final userId = _settings.embyUserId;
+    if (userId == null) throw ApiException('Not logged in', statusCode: 401);
+    _dio.options.baseUrl = _embyRoot;
+    try {
+      final res = await _dio.get<Map<String, dynamic>>(
+        '/Users/$userId/Items/$personId',
+        queryParameters: {
+          'Fields': 'Overview,PrimaryImageTag,BackdropImageTags,'
+              'PremiereDate,ProductionLocations,UserData,ImageTags',
+        },
+        options: Options(headers: await _embyRequestHeaders()),
+      );
+      final data = res.data;
+      if (data == null) throw ApiException('Empty person');
+      return EmbyMediaItem.fromJson(data);
+    } on DioException catch (e) {
+      throwApiException(e);
+    }
+  }
+
+  /// 获取演职员在本媒体库收录的电影与剧集。
+  Future<List<EmbyMediaItem>> getPersonItems(
+    String personId, {
+    int limit = 80,
+  }) async {
+    final userId = _settings.embyUserId;
+    if (userId == null) throw ApiException('Not logged in', statusCode: 401);
+    _dio.options.baseUrl = _embyRoot;
+    try {
+      final res = await _dio.get<Map<String, dynamic>>(
+        '/Users/$userId/Items',
+        queryParameters: {
+          'PersonIds': personId,
+          'Recursive': true,
+          'IncludeItemTypes': 'Movie,Series',
+          'SortBy': 'ProductionYear,SortName',
+          'SortOrder': 'Descending',
+          'Limit': limit,
+          'Fields': _listItemFields,
+        },
+        options: Options(headers: await _embyRequestHeaders()),
+      );
+      return _parseUserItemsPayload(res.data);
+    } on DioException catch (e) {
+      throwApiException(e);
+    }
+  }
+
+  /// 获取系列合集（BoxSet）内收录的影片，按上映时间升序排列。
+  Future<List<EmbyMediaItem>> getBoxSetItems(String boxSetId) async {
+    final userId = _settings.embyUserId;
+    if (userId == null) throw ApiException('Not logged in', statusCode: 401);
+    _dio.options.baseUrl = _embyRoot;
+    try {
+      final res = await _dio.get<Map<String, dynamic>>(
+        '/Users/$userId/Items',
+        queryParameters: {
+          'ParentId': boxSetId,
+          'SortBy': 'PremiereDate,ProductionYear,SortName',
+          'SortOrder': 'Ascending',
+          'Limit': 200,
+          'Fields': _listItemFields,
+        },
+        options: Options(headers: await _embyRequestHeaders()),
+      );
+      return _parseUserItemsPayload(res.data);
+    } on DioException catch (e) {
+      throwApiException(e);
+    }
+  }
+
+  /// GET `/stream` with integration-supplied headers; follows redirect chain
   /// to the final CDN URL.
   ///
-  /// Some servers return a single CDN Location;
-  /// server-side strm plugins may return an intermediate `redirect_url` hop —
+  /// Some servers (e.g. go-emby2openlist) return a single CDN Location;
+  /// integration plugins may return an intermediate `redirect_url` hop —
   /// both are resolved here before mpv open.
   ///
   /// Always resolves with the same CDN playback headers mpv will use:
@@ -617,9 +827,13 @@ class EmbyService {
   /// resolved them, so a URL resolved by Dio with a different UA would be
   /// rejected (403) when mpv re-requests it.
   Future<String> resolveExternalCdnUrl(String embyStreamUrl) async {
+    final headers = MpFacade.instance.extraPlaybackHeaders(embyStreamUrl) ??
+        MpFacade.instance.strmRedirectPlaybackHeaders() ??
+        const <String, String>{};
     final resolved = await resolvePlaybackRedirectChain(
       embyStreamUrl,
-      requestHeaders: externalCdnPlaybackHttpHeaders(),
+      requestHeaders: headers,
+      remapUrl: (u) => MpFacade.instance.rewriteDockerHost(u, _settings),
     );
     AppLog.instance.i(
       'ExtCdn',
@@ -645,10 +859,7 @@ class EmbyService {
     bool strmViaEmbyProxy = false,
   }) {
     if (strmViaEmbyProxy) {
-      if (isExternalCdnPlaybackUrl(streamUrl)) {
-        return externalCdnPlaybackHttpHeadersForUrl(streamUrl);
-      }
-      return null;
+      return MpFacade.instance.extraPlaybackHeaders(streamUrl);
     }
     final base = _settings.embyServerUrl?.trim();
     if (base == null || base.isEmpty) return null;
@@ -663,7 +874,7 @@ class EmbyService {
 
   Future<List<EmbySearchHint>> searchHints(String term, {int limit = 30}) async {
     final userId = _settings.embyUserId;
-    if (userId == null) throw ApiException('Not logged in');
+    if (userId == null) throw ApiException('Not logged in', statusCode: 401);
     _dio.options.baseUrl = _embyRoot;
     try {
       final res = await _dio.get<dynamic>(
@@ -702,7 +913,7 @@ class EmbyService {
     String includeItemTypes = 'Movie,Series',
   }) async {
     final userId = _settings.embyUserId;
-    if (userId == null) throw ApiException('Not logged in');
+    if (userId == null) throw ApiException('Not logged in', statusCode: 401);
     _dio.options.baseUrl = _embyRoot;
     try {
       final res = await _dio.get<dynamic>(
@@ -729,7 +940,7 @@ class EmbyService {
     int startTimeTicks = 0,
   }) async {
     final userId = _settings.embyUserId;
-    if (userId == null) throw ApiException('Not logged in');
+    if (userId == null) throw ApiException('Not logged in', statusCode: 401);
     _dio.options.baseUrl = _embyRoot;
     final body = {
       'UserId': userId,
@@ -743,7 +954,10 @@ class EmbyService {
         '/Items/$itemId/PlaybackInfo',
         queryParameters: {'UserId': userId},
         data: body,
-        options: Options(headers: await _embyRequestHeaders()),
+        options: Options(
+          headers: await _embyRequestHeaders(),
+          extra: const {'idempotent': true},
+        ),
       );
       final data = res.data;
       if (data == null) throw ApiException('Empty PlaybackInfo');
@@ -771,7 +985,11 @@ class EmbyService {
         serverPublicBase: normalized,
         accessToken: token,
         startTimeTicks: strmProxy ? null : (startTimeTicks > 0 ? startTimeTicks : null),
+        forceStrmProxy: strmProxy,
       );
+      if (!strmProxy) {
+        streamUrl = MpFacade.instance.rewriteDockerHost(streamUrl, _settings);
+      }
       if (streamUrl == raw.streamUrl && !strmProxy) {
         return raw;
       }
@@ -935,16 +1153,22 @@ class EmbyService {
   }) {
     final base = _settings.embyServerUrl?.trim();
     if (base == null || base.isEmpty) return null;
-    final uri = Uri.parse(base.endsWith('/') ? base.substring(0, base.length - 1) : base);
-    final pathSuffix = imageType == 'Backdrop' ? '/emby/Items/$itemId/Images/Backdrop/$index' : '/emby/Items/$itemId/Images/$imageType';
+    final apiRoot = Uri.parse(embyApiRootForServerUrl(base));
+    final pathSuffix = imageType == 'Backdrop'
+        ? '/Items/$itemId/Images/Backdrop/$index'
+        : '/Items/$itemId/Images/$imageType';
     final root = Uri(
-      scheme: uri.scheme,
-      host: uri.host,
-      port: uri.hasPort ? uri.port : null,
-      path: '${uri.path}$pathSuffix',
+      scheme: apiRoot.scheme,
+      host: apiRoot.host,
+      port: apiRoot.hasPort ? apiRoot.port : null,
+      path: '${apiRoot.path}$pathSuffix',
       queryParameters: {
         if (tag != null) 'tag': tag,
         if (imageType != 'Backdrop') 'maxHeight': '$maxHeight',
+        if (imageType == 'Backdrop') ...{
+          'maxWidth': '1280',
+          'quality': '80',
+        },
       },
     );
     return root.toString();
@@ -972,19 +1196,24 @@ class EmbyService {
     int index = 0,
     int? maxWidth,
     int? maxHeight,
+    int quality = 80,
   }) {
     final base = _settings.embyServerUrl?.trim();
     if (base == null || base.isEmpty) return null;
-    final uri = Uri.parse(base.endsWith('/') ? base.substring(0, base.length - 1) : base);
+    final apiRoot = Uri.parse(embyApiRootForServerUrl(base));
+    // 轻流量 VPS 红线：未显式指定尺寸时默认按 1280px / quality=80 降采样，避免拉取 4K 原图。
+    final effectiveMaxWidth =
+        (maxWidth == null && maxHeight == null) ? 1280 : maxWidth;
     return Uri(
-      scheme: uri.scheme,
-      host: uri.host,
-      port: uri.hasPort ? uri.port : null,
-      path: '${uri.path}/emby/Items/$itemId/Images/Backdrop/$index',
+      scheme: apiRoot.scheme,
+      host: apiRoot.host,
+      port: apiRoot.hasPort ? apiRoot.port : null,
+      path: '${apiRoot.path}/Items/$itemId/Images/Backdrop/$index',
       queryParameters: {
         if (tag != null) 'tag': tag,
-        if (maxWidth != null) 'maxWidth': '$maxWidth',
+        if (effectiveMaxWidth != null) 'maxWidth': '$effectiveMaxWidth',
         if (maxHeight != null) 'maxHeight': '$maxHeight',
+        'quality': '$quality',
       },
     ).toString();
   }
@@ -1042,6 +1271,30 @@ class EmbyService {
     );
   }
 
+  /// 章节缩略图 URL（`/Items/{itemId}/Images/Chapter/{chapterIndex}`）。
+  ///
+  /// 仅当章节自带 `ImageTag` 与原始索引时返回，避免对未开启章节抽图的媒体库发 404 请求。
+  String? chapterImageUrl(
+    String itemId,
+    EmbyChapter chapter, {
+    int maxWidth = 320,
+  }) {
+    if (!chapter.hasImage) return null;
+    final base = _settings.embyServerUrl?.trim();
+    if (base == null || base.isEmpty) return null;
+    final apiRoot = Uri.parse(embyApiRootForServerUrl(base));
+    return Uri(
+      scheme: apiRoot.scheme,
+      host: apiRoot.host,
+      port: apiRoot.hasPort ? apiRoot.port : null,
+      path: '${apiRoot.path}/Items/$itemId/Images/Chapter/${chapter.chapterIndex}',
+      queryParameters: {
+        'tag': chapter.imageTag!,
+        'maxWidth': '$maxWidth',
+      },
+    ).toString();
+  }
+
   /// Emby 网页端「艺术字」：[ImageTags.Logo] 透明横版图。
   String? logoUrl(
     String itemId, {
@@ -1051,12 +1304,12 @@ class EmbyService {
   }) {
     final base = _settings.embyServerUrl?.trim();
     if (base == null || base.isEmpty) return null;
-    final uri = Uri.parse(base.endsWith('/') ? base.substring(0, base.length - 1) : base);
+    final apiRoot = Uri.parse(embyApiRootForServerUrl(base));
     return Uri(
-      scheme: uri.scheme,
-      host: uri.host,
-      port: uri.hasPort ? uri.port : null,
-      path: '${uri.path}/emby/Items/$itemId/Images/Logo',
+      scheme: apiRoot.scheme,
+      host: apiRoot.host,
+      port: apiRoot.hasPort ? apiRoot.port : null,
+      path: '${apiRoot.path}/Items/$itemId/Images/Logo',
       queryParameters: {
         if (tag != null && tag.isNotEmpty) 'tag': tag,
         'maxHeight': '$maxHeight',
@@ -1119,11 +1372,15 @@ class EmbyService {
     final cached = _subtitleCache[url];
     if (cached != null) return cached;
     try {
+      final base = _settings.embyServerUrl?.trim();
+      final sendEmbyAuth = base != null &&
+          base.isNotEmpty &&
+          isEmbyHostedStreamUrl(url, base);
       final res = await _dio.get<String>(
         url,
         options: Options(
           responseType: ResponseType.plain,
-          headers: await _embyRequestHeaders(),
+          headers: sendEmbyAuth ? await _embyRequestHeaders() : null,
           receiveTimeout: const Duration(seconds: 12),
         ),
       );
@@ -1199,6 +1456,130 @@ class EmbyService {
       return [];
     }
   }
+
+  // ── Session Remote Control（手机 → 客厅电视投播 & 掌上遥控）────────────────
+
+  /// 获取当前 Emby 服务器上可远程控制的在线会话列表（排除本机，电视优先）。
+  Future<List<EmbySession>> getControllableSessions() async {
+    _dio.options.baseUrl = _embyRoot;
+    final myDeviceId = await _settings.ensureEmbyClientDeviceId();
+    try {
+      final res = await _dio.get<dynamic>(
+        '/Sessions',
+        options: Options(headers: await _embyRequestHeaders()),
+      );
+      final data = res.data;
+      final parsed = <EmbySession>[];
+      if (data is List) {
+        for (final entry in data) {
+          if (entry is Map) {
+            parsed.add(EmbySession.fromJson(Map<String, dynamic>.from(entry)));
+          }
+        }
+      }
+      return filterControllableSessions(parsed, excludeDeviceId: myDeviceId);
+    } on DioException catch (e) {
+      throwApiException(e);
+    }
+  }
+
+  /// 查询指定会话最新播放状态（用于掌上遥控面板轮询）。
+  Future<EmbySession?> getSessionById(String sessionId) async {
+    _dio.options.baseUrl = _embyRoot;
+    try {
+      final res = await _dio.get<dynamic>(
+        '/Sessions',
+        options: Options(headers: await _embyRequestHeaders()),
+      );
+      final data = res.data;
+      if (data is List) {
+        for (final entry in data) {
+          if (entry is Map) {
+            final s = EmbySession.fromJson(Map<String, dynamic>.from(entry));
+            if (s.id == sessionId) return s;
+          }
+        }
+      }
+      return null;
+    } on DioException catch (e) {
+      AppLog.instance.w(
+        'EmbyRemote',
+        'getSessionById failed: ${e.response?.statusCode} ${e.message}',
+      );
+      return null;
+    }
+  }
+
+  /// 向指定 Emby 会话下发投播命令（`POST /Sessions/{id}/Playing`）。
+  Future<void> castPlayToSession(
+    String sessionId, {
+    required List<String> itemIds,
+    int? startPositionTicks,
+    String playCommand = 'PlayNow',
+  }) async {
+    if (itemIds.isEmpty) return;
+    _dio.options.baseUrl = _embyRoot;
+    final params = <String, dynamic>{
+      'ItemIds': itemIds.join(','),
+      'PlayCommand': playCommand,
+    };
+    if (startPositionTicks != null && startPositionTicks > 0) {
+      params['StartPositionTicks'] = startPositionTicks;
+    }
+    try {
+      await _dio.post<void>(
+        '/Sessions/$sessionId/Playing',
+        queryParameters: params,
+        options: Options(headers: await _embyRequestHeaders()),
+      );
+    } on DioException catch (e) {
+      throwApiException(e);
+    }
+  }
+
+  /// 向指定 Emby 会话下发播放控制命令（`PlayPause` / `Pause` / `Unpause` / `Stop` / `NextTrack` / `PreviousTrack` / `Seek`）。
+  Future<void> sendPlaystateCommand(
+    String sessionId,
+    String command, {
+    int? seekPositionTicks,
+  }) async {
+    _dio.options.baseUrl = _embyRoot;
+    final params = <String, dynamic>{};
+    if (seekPositionTicks != null) {
+      params['SeekPositionTicks'] = seekPositionTicks;
+    }
+    try {
+      await _dio.post<void>(
+        '/Sessions/$sessionId/Playing/$command',
+        queryParameters: params.isEmpty ? null : params,
+        options: Options(headers: await _embyRequestHeaders()),
+      );
+    } on DioException catch (e) {
+      throwApiException(e);
+    }
+  }
+
+  /// 向指定 Emby 会话下发通用控制命令（`SetAudioStreamIndex` / `SetSubtitleStreamIndex` / `ToggleMute` / `SetVolume` 等）。
+  Future<void> sendGeneralCommand(
+    String sessionId,
+    String name, {
+    Map<String, dynamic>? arguments,
+  }) async {
+    _dio.options.baseUrl = _embyRoot;
+    final body = <String, dynamic>{
+      'Name': name,
+      if (arguments != null && arguments.isNotEmpty) 'Arguments': arguments,
+    };
+    try {
+      await _dio.post<void>(
+        '/Sessions/$sessionId/Command',
+        data: body,
+        options: Options(headers: await _embyRequestHeaders()),
+      );
+    } on DioException catch (e) {
+      throwApiException(e);
+    }
+  }
 }
 
 List<EmbySearchHint> _catalogSearchHintsOnly(List<EmbySearchHint> hints) {
@@ -1239,6 +1620,35 @@ List<EmbyMediaItem> _parseUserItemsPayload(dynamic data) {
     }
   }
   return [];
+}
+
+/// 合并 `/Items/Resume` 与 `IsPlayed` 列表并按 `lastPlayedDate` 稳定降序排列：
+/// - 去重时优先保留先出现（`/Items/Resume`）的条目；
+/// - 均缺失 `lastPlayedDate` 或时间相同时以原始下标作为 tie-breaker，
+///   避免 Dart `List.sort` 在长度 > 32 时因非稳定双轴快排打乱服务端顺序。
+@visibleForTesting
+List<EmbyMediaItem> mergeAndSortResumeItems(
+  List<EmbyMediaItem> resumable,
+  List<EmbyMediaItem> played, {
+  int? limit,
+}) {
+  final seen = <String>{};
+  final indexed = <({EmbyMediaItem item, int order})>[];
+  for (final item in [...resumable, ...played]) {
+    if (seen.add(item.id)) {
+      indexed.add((item: item, order: indexed.length));
+    }
+  }
+
+  indexed.sort((a, b) {
+    final cmp = _compareLastPlayedDesc(a.item, b.item);
+    if (cmp != 0) return cmp;
+    return a.order.compareTo(b.order);
+  });
+
+  final sorted = [for (final entry in indexed) entry.item];
+  if (limit == null || sorted.length <= limit) return sorted;
+  return sorted.sublist(0, limit);
 }
 
 int _compareLastPlayedDesc(EmbyMediaItem a, EmbyMediaItem b) {

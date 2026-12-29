@@ -18,13 +18,29 @@ class _PosterImageSkeletonState extends State<PosterImageSkeleton>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
 
+  bool _animate = true;
+
   @override
   void initState() {
     super.initState();
     _controller = AnimationController(
       vsync: this,
       duration: AppMotion.shimmer,
-    )..repeat();
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final enabled = AppMotion.animationsEnabled(context);
+    if (enabled != _animate || (enabled && !_controller.isAnimating)) {
+      _animate = enabled;
+      if (_animate) {
+        _controller.repeat();
+      } else {
+        _controller.stop();
+      }
+    }
   }
 
   @override
@@ -36,6 +52,9 @@ class _PosterImageSkeletonState extends State<PosterImageSkeleton>
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
+    if (!_animate) {
+      return ColoredBox(color: colors.skeletonBase);
+    }
     return RepaintBoundary(
       child: AnimatedBuilder(
         animation: _controller,
@@ -80,11 +99,8 @@ class PosterSkeleton extends StatelessWidget {
       children: [
         AspectRatio(
           aspectRatio: aspectRatio,
-          child: const DecoratedBox(
-            decoration: BoxDecoration(
-              borderRadius: AppRadius.mdR,
-              color: Colors.transparent,
-            ),
+          child: const ClipRRect(
+            borderRadius: AppRadius.mdR,
             child: PosterImageSkeleton(),
           ),
         ),

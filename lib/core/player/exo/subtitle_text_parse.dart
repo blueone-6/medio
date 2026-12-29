@@ -138,15 +138,16 @@ String _stripMarkup(String line) {
   return out.trim();
 }
 
-/// Finds the cue that should be displayed at [position] with [delayMs] applied
-/// (mpv `sub-delay` semantics: positive delay shows the cue [delayMs] later,
-/// i.e. the cue active at `position - delayMs`).
-ParsedSubtitleCue? activeSubtitleCue(
+/// Finds all cues active at [position] with [delayMs] applied (mpv `sub-delay`
+/// semantics: positive delay shows cues [delayMs] later, i.e. cues active at
+/// `position - delayMs`). Preserves start-time order so overlapping bilingual
+/// or ASS-converted SRT cues are all displayed simultaneously.
+List<ParsedSubtitleCue> activeSubtitleCues(
   List<ParsedSubtitleCue> cues,
   Duration position,
   int delayMs,
 ) {
-  if (cues.isEmpty) return null;
+  if (cues.isEmpty) return const [];
   final effectiveMs = position.inMilliseconds - delayMs;
   // Binary search for the last cue with startMs <= effectiveMs.
   var lo = 0;
@@ -161,7 +162,32 @@ ParsedSubtitleCue? activeSubtitleCue(
       hi = mid - 1;
     }
   }
-  if (candidate < 0) return null;
-  final cue = cues[candidate];
-  return cue.covers(effectiveMs) ? cue : null;
+  if (candidate < 0) return const [];
+
+  // Scan backwards across cues that could still be overlapping at effectiveMs.
+  // Cues are sorted by startMs; stop once we are > 60 s behind startMs (any
+  // longer caption is still scanned up to 128 prior entries to stay O(1) avg).
+  const maxBacktrackEntries = 128;
+  final active = <ParsedSubtitleCue>[];
+  var scanned = 0;
+  for (var i = candidate; i >= 0 && scanned < maxBacktrackEntries; i--, scanned++) {
+    final cue = cues[i];
+    if (cue.covers(effectiveMs)) {
+      active.add(cue);
+    } else if (effectiveMs - cue.startMs > 60000 && active.isEmpty) {
+      break;
+    }
+  }
+  if (active.length <= 1) return active;
+  return active.reversed.toList(growable: false);
+}
+
+/// Finds the latest cue active at [position] with [delayMs] applied.
+ParsedSubtitleCue? activeSubtitleCue(
+  List<ParsedSubtitleCue> cues,
+  Duration position,
+  int delayMs,
+) {
+  final active = activeSubtitleCues(cues, position, delayMs);
+  return active.isEmpty ? null : active.last;
 }

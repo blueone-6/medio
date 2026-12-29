@@ -12,13 +12,11 @@ abstract final class HomeGlassTokens {
 
   static const borderWidth = 1.0;
 
-  /// Opaque `glass-border` composited on `#131315` — stable rim, no poster bleed-through.
-  static const mediaRimSolidDark = Color(0xFF3E3E46);
-
-  /// Media card / glass-panel stroke (opaque in dark theme).
+  /// Media card / glass-panel stroke — derives from theme `outlineVariant`
+  /// so OLED, Midnight Slate, Espresso, and Light themes stay hue-matched.
   static Color mediaCardRim(ColorScheme cs) => cs.brightness == Brightness.dark
-      ? mediaRimSolidDark
-      : cs.outlineVariant.withValues(alpha: 0.55);
+      ? cs.outlineVariant
+      : cs.outlineVariant.withValues(alpha: 0.72);
 
   static Color rimBorder(ColorScheme cs) => mediaCardRim(cs);
 
@@ -31,35 +29,27 @@ abstract final class HomeGlassTokens {
   static bool usePosterBlur(ColorScheme cs) =>
       cs.brightness == Brightness.dark;
 
-  static Color badgeFill(ColorScheme cs) => Colors.black.withValues(
-        alpha: cs.brightness == Brightness.dark ? 0.60 : 0.55,
-      );
+  static Color badgeFill(ColorScheme cs) => const Color(0xD6141418);
 
-  /// Rating pill — heavier scrim so theme accent stays legible on posters.
-  static Color ratingBadgeFill(ColorScheme cs) => Colors.black.withValues(
-        alpha: cs.brightness == Brightness.dark ? 0.72 : 0.68,
-      );
+  /// Rating pill — unified obsidian monochrome capsule (v2.1).
+  static Color ratingBadgeFill(ColorScheme cs) => const Color(0xD6141418);
 
-  static Color badgeBorder(ColorScheme cs) => cs.brightness == Brightness.dark
-      ? mediaRimSolidDark
-      : Colors.white.withValues(alpha: 0.22);
+  static Color badgeBorder(ColorScheme cs) =>
+      Colors.white.withValues(alpha: 0.18);
 
-  static const badgeForeground = Colors.white;
+  static const badgeForeground = Color(0xFFF2F0F4);
 
-  /// Star + score on media cards — follows user accent variant.
-  static Color ratingBadgeForeground(ColorScheme cs) => cs.primary;
+  /// Star + score on media cards — keeps WCAG AA contrast over dark scrim in both themes.
+  static Color ratingBadgeForeground(ColorScheme cs) =>
+      cs.brightness == Brightness.dark ? cs.primary : const Color(0xFFFFD54F);
 
   /// Secondary line on poster scrim (episode progress, genre/year, etc.).
-  ///
-  /// Raised for WCAG AA: the scrim can't fully control what artwork sits under
-  /// the text, so the foreground is kept near-full-opacity instead of a muted
-  /// gray (which is the usual cause of low-contrast overlays on imagery).
   static Color posterMetaForeground(ColorScheme cs) => cs.brightness == Brightness.dark
-      ? cs.onSurface.withValues(alpha: 0.95)
-      : cs.onSurface.withValues(alpha: 0.84);
+      ? cs.onSurface.withValues(alpha: 0.92)
+      : Colors.white.withValues(alpha: 0.88);
 
   static Color ratingBadgeBorder(ColorScheme cs) =>
-      cs.primary.withValues(alpha: cs.brightness == Brightness.dark ? 0.38 : 0.45);
+      Colors.white.withValues(alpha: 0.18);
 
   /// Glass play control on poster imagery — high contrast in both themes.
   static Color playControlFill(ColorScheme cs) =>
@@ -73,19 +63,9 @@ abstract final class HomeGlassTokens {
     return badgeForeground;
   }
 
-  static List<BoxShadow>? rimShadow(ColorScheme cs) {
-    if (cs.brightness == Brightness.dark) return null;
-    return [
-      BoxShadow(
-        color: Color.alphaBlend(
-          cs.primary.withValues(alpha: 0.06),
-          cs.shadow.withValues(alpha: 0.12),
-        ),
-        blurRadius: 10,
-        offset: const Offset(0, 3),
-      ),
-    ];
-  }
+  /// Flat-by-default: media panels already carry a 1px rim border, so avoid
+  /// stacking a soft drop shadow under the border.
+  static List<BoxShadow>? rimShadow(ColorScheme cs) => null;
 
   /// Continue-watching / backdrop cards — title on image overlay.
   static Color backdropTitleForeground(ColorScheme cs) =>
@@ -102,17 +82,12 @@ abstract final class HomeGlassTokens {
           : Colors.white.withValues(alpha: 0.32);
 
   static Color backdropGlassButtonFill(ColorScheme cs) =>
-      cs.brightness == Brightness.dark
-          ? panelFillDark
-          : Colors.white.withValues(alpha: 0.14);
+      Colors.white.withValues(alpha: 0.14);
 
   static Color backdropGlassButtonBorder(ColorScheme cs) =>
-      cs.brightness == Brightness.dark
-          ? mediaRimSolidDark
-          : Colors.white.withValues(alpha: 0.28);
+      Colors.white.withValues(alpha: 0.24);
 
-  static Color backdropGlassButtonLabel(ColorScheme cs) =>
-      cs.brightness == Brightness.dark ? cs.onSurface : badgeForeground;
+  static Color backdropGlassButtonLabel(ColorScheme cs) => badgeForeground;
 }
 
 enum HomeMediaScrimShape { poster, hero, secondary }
@@ -129,15 +104,15 @@ BoxDecoration homeMediaBackdropScrim(HomeMediaScrimShape shape) {
   return switch (shape) {
     HomeMediaScrimShape.hero => BoxDecoration(
         gradient: LinearGradient(
-          begin: Alignment.bottomCenter,
-          end: Alignment.topCenter,
+          begin: Alignment.bottomLeft,
+          end: Alignment.topRight,
           colors: [
             Colors.black.withValues(alpha: 0.88),
-            Colors.black.withValues(alpha: 0.54),
-            Colors.black.withValues(alpha: 0.18),
+            Colors.black.withValues(alpha: 0.56),
+            Colors.black.withValues(alpha: 0.14),
             Colors.transparent,
           ],
-          stops: const [0.0, 0.36, 0.60, 0.96],
+          stops: const [0.0, 0.36, 0.64, 0.95],
         ),
       ),
     HomeMediaScrimShape.secondary => BoxDecoration(
@@ -145,12 +120,12 @@ BoxDecoration homeMediaBackdropScrim(HomeMediaScrimShape shape) {
           begin: Alignment.bottomCenter,
           end: Alignment.topCenter,
           colors: [
-            Colors.black.withValues(alpha: 0.92),
-            Colors.black.withValues(alpha: 0.62),
-            Colors.black.withValues(alpha: 0.18),
+            Colors.black.withValues(alpha: 0.88),
+            Colors.black.withValues(alpha: 0.48),
+            Colors.black.withValues(alpha: 0.10),
             Colors.transparent,
           ],
-          stops: const [0.0, 0.38, 0.62, 0.88],
+          stops: const [0.0, 0.38, 0.64, 0.90],
         ),
       ),
     HomeMediaScrimShape.poster => BoxDecoration(
@@ -158,11 +133,11 @@ BoxDecoration homeMediaBackdropScrim(HomeMediaScrimShape shape) {
           begin: Alignment.bottomCenter,
           end: Alignment.topCenter,
           colors: [
-            Colors.black.withValues(alpha: 0.86),
-            Colors.black.withValues(alpha: 0.30),
+            Colors.black.withValues(alpha: 0.82),
+            Colors.black.withValues(alpha: 0.24),
             Colors.transparent,
           ],
-          stops: const [0.0, 0.38, 0.68],
+          stops: const [0.0, 0.36, 0.65],
         ),
       ),
   };
@@ -242,7 +217,7 @@ class HoverAnimatedBackground extends StatefulWidget {
     this.restDarken = 0.08,
     this.hoverDarken = 0.0,
     this.hoverScale = 1.05,
-    this.scaleDuration = const Duration(milliseconds: 500),
+    this.scaleDuration = AppMotion.base,
   });
 
   final Widget image;
@@ -364,6 +339,7 @@ class GlassSurface extends StatelessWidget {
     this.borderRadius = HomeLayout.cardRadiusR,
     this.padding,
     this.onTap,
+    this.onTapDown,
     this.useBlur,
     this.clipChild = true,
     this.rimBorder = false,
@@ -374,6 +350,12 @@ class GlassSurface extends StatelessWidget {
   final BorderRadius borderRadius;
   final EdgeInsetsGeometry? padding;
   final VoidCallback? onTap;
+
+  /// Fires on press-down, before the tap completes.
+  ///
+  /// Used to start playback I/O while the finger is still down (see
+  /// `warmPlaybackOnPress`): the 100-300 ms before tap-up are free runway.
+  final VoidCallback? onTapDown;
   final bool? useBlur;
   final bool clipChild;
   final bool rimBorder;
@@ -447,12 +429,13 @@ class GlassSurface extends StatelessWidget {
       );
     }
 
-    if (onTap != null) {
+    if (onTap != null || onTapDown != null) {
       return Material(
         color: Colors.transparent,
         child: InkWell(
           borderRadius: borderRadius,
           onTap: onTap,
+          onTapDown: onTapDown == null ? null : (_) => onTapDown!(),
           child: content,
         ),
       );

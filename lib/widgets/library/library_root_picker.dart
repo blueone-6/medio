@@ -47,13 +47,10 @@ class LibraryRootPicker extends StatelessWidget {
 
     return Padding(
       padding: resolvedPadding,
-      child: Align(
-        alignment: Alignment.centerLeft,
-        child: _TouchLibraryDropdown(
-          libraries: libraries,
-          selectedId: selectedId,
-          onSelected: onSelected,
-        ),
+      child: _HorizontalLibraryPills(
+        libraries: libraries,
+        selectedId: selectedId,
+        onSelected: onSelected,
       ),
     );
   }
@@ -475,8 +472,8 @@ class _LibraryCategorySheet extends StatelessWidget {
   }
 }
 
-class _TouchLibraryDropdown extends StatelessWidget {
-  const _TouchLibraryDropdown({
+class _HorizontalLibraryPills extends StatelessWidget {
+  const _HorizontalLibraryPills({
     required this.libraries,
     required this.selectedId,
     required this.onSelected,
@@ -489,37 +486,83 @@ class _TouchLibraryDropdown extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final current = libraries.firstWhere((l) => l.id == selectedId,
-        orElse: () => libraries.first);
+    final isDark = cs.brightness == Brightness.dark;
+    final isDesktop = context.isDesktopUi && !context.isTvUi;
+    final rowHeight = isDesktop ? 36.0 : AppSpacing.minTouchTarget;
 
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: cs.surfaceContainerHigh,
-        borderRadius: AppRadius.smR,
-        border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.55)),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
-        child: DropdownButtonHideUnderline(
-          child: DropdownButton<String>(
-            value: current.id,
-            isDense: true,
-            borderRadius: AppRadius.smR,
-            style: AppTextStyles.cardMeta(context),
-            icon: Icon(Icons.unfold_more_rounded,
-                size: 18, color: cs.onSurfaceVariant),
-            items: [
-              for (final lib in libraries)
-                DropdownMenuItem(
-                  value: lib.id,
-                  child: Text(lib.name, overflow: TextOverflow.ellipsis),
+    return SizedBox(
+      height: rowHeight,
+      child: Stack(
+        alignment: Alignment.centerRight,
+        children: [
+          ListView.separated(
+            scrollDirection: Axis.horizontal,
+            physics: const ClampingScrollPhysics(),
+            padding: const EdgeInsets.only(right: 28),
+            itemCount: libraries.length,
+            separatorBuilder: (_, __) => const SizedBox(width: 6),
+            itemBuilder: (context, index) {
+              final lib = libraries[index];
+              final selected = lib.id == selectedId;
+              final bg = selected
+                  ? cs.primaryContainer.withValues(alpha: isDark ? 0.48 : 0.88)
+                  : cs.surfaceContainerLow;
+              final fg = selected
+                  ? (isDark ? cs.primary : cs.onPrimaryContainer)
+                  : cs.onSurfaceVariant;
+              return Semantics(
+                button: true,
+                selected: selected,
+                label: lib.name,
+                child: Center(
+                  child: Material(
+                    color: bg,
+                    borderRadius: AppRadius.pillR,
+                    clipBehavior: Clip.antiAlias,
+                    child: InkWell(
+                      onTap: () => onSelected(lib.id),
+                      borderRadius: AppRadius.pillR,
+                      child: Padding(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: isDesktop ? 7 : 8,
+                        ),
+                        child: Text(
+                          lib.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: HomeTypography.cjkLabel(
+                            fontSize: 13,
+                            height: 18 / 13,
+                            fontWeight:
+                                selected ? FontWeight.w700 : FontWeight.w500,
+                            color: fg,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
                 ),
-            ],
-            onChanged: (id) {
-              if (id != null) onSelected(id);
+              );
             },
           ),
-        ),
+          IgnorePointer(
+            child: Container(
+              width: 24,
+              height: rowHeight,
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.centerLeft,
+                  end: Alignment.centerRight,
+                  colors: [
+                    cs.surface.withValues(alpha: 0),
+                    cs.surface,
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -580,47 +623,46 @@ class _TvLibraryChipState extends State<_TvLibraryChip> {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final isDark = cs.brightness == Brightness.dark;
     final focused = _focused;
     final selected = widget.selected;
 
     final Color bg;
     final Color fg;
-    final Border? border;
 
     if (focused) {
       bg = cs.primary;
       fg = cs.onPrimary;
-      border = null;
     } else if (selected) {
-      bg = cs.primaryContainer.withValues(alpha: 0.32);
-      fg = cs.primary;
-      border = Border.all(color: cs.primary.withValues(alpha: 0.45));
+      bg = cs.primaryContainer.withValues(alpha: isDark ? 0.55 : 0.90);
+      fg = isDark ? cs.primary : cs.onPrimaryContainer;
     } else {
-      bg = Colors.transparent;
+      bg = cs.surfaceContainerHigh.withValues(alpha: 0.72);
       fg = cs.onSurfaceVariant;
-      border = Border.all(color: cs.outlineVariant.withValues(alpha: 0.35));
     }
 
     return TvFocusRing(
       onActivate: widget.onActivate,
       onFocusChange: (f) => setState(() => _focused = f),
-      borderRadius: AppRadius.sm,
+      borderRadius: AppRadius.pill,
       scaleFocused: false,
       child: AnimatedContainer(
         duration: AppMotion.fast,
         curve: AppMotion.standard,
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
         decoration: BoxDecoration(
           color: bg,
-          borderRadius: AppRadius.smR,
-          border: border,
+          borderRadius: AppRadius.pillR,
         ),
         child: Text(
           widget.label,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
-          style: HomeTypography.labelSm(fg).copyWith(
+          style: HomeTypography.cjkLabel(
+            fontSize: 15,
+            height: 20 / 15,
             fontWeight: selected || focused ? FontWeight.w700 : FontWeight.w500,
+            color: fg,
           ),
         ),
       ),

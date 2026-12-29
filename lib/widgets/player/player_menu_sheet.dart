@@ -1,4 +1,10 @@
+import 'dart:ui' show ImageFilter;
+
 import 'package:flutter/material.dart';
+
+import '../../core/theme/app_colors.dart';
+import '../../core/theme/app_radius.dart';
+import 'player_hud_surface.dart';
 
 /// One row in a [PlayerMenuSheet]. A row is either a section header
 /// ([sectionTitle] != null), a leaf action ([onTap]), or a submenu entry
@@ -40,13 +46,12 @@ class _PlayerMenuPage {
   final List<PlayerMenuRow> rows;
 }
 
-/// Centered dark rounded menu sheet used by the mobile player controls.
+/// Centered frosted dark-cinema menu sheet used by desktop & mobile player
+/// controls (subtitles, audio tracks, playback speed, and "more").
 ///
-/// Its dimensions and row rhythm intentionally mirror the Android subtitle
-/// picker: 300-400 logical pixels wide, a 48 logical pixel row height, and a
-/// dark rounded panel rather than a full-width Material bottom sheet.
-/// Rows with [PlayerMenuRow.children] push a nested page inside the same
-/// panel (with a slide transition); the header shows a back arrow then.
+/// Dimensions and row rhythm: 300-400 logical pixels wide, 48 logical pixel
+/// row height, frosted translucent cinema panel with hairline rim.
+/// Rows with [PlayerMenuRow.children] push a nested page inside the same panel.
 class PlayerMenuSheet extends StatefulWidget {
   const PlayerMenuSheet({
     super.key,
@@ -116,13 +121,11 @@ class _PlayerMenuSheetState extends State<PlayerMenuSheet> {
 
   @override
   Widget build(BuildContext context) {
+    final palette = context.playerColors;
     final size = MediaQuery.sizeOf(context);
     final width = (size.width * 0.72).clamp(300.0, 400.0);
     // Size the panel to its content (capped at ~72% of the available height)
-    // instead of filling the whole screen. A full-height sheet wrapped in
-    // Center pinned the list to the top of the screen; sizing to content lets
-    // the panel sit in the vertical middle (e.g. the short "更多" menu). Long
-    // lists (subtitle picker) stay within the cap and scroll.
+    // instead of filling the whole screen.
     final available = size.height - MediaQuery.paddingOf(context).vertical - 24;
     var contentH = 16.0; // ListView vertical padding
     for (final r in _page.rows) {
@@ -131,52 +134,65 @@ class _PlayerMenuSheetState extends State<PlayerMenuSheet> {
     contentH += 70.0; // header + divider + spacing
     final height = contentH.clamp(0.0, available * 0.72).toDouble();
 
-    return SizedBox(
-      width: width,
-      height: height,
-      child: Material(
-        color: const Color(0xB3101010),
-        borderRadius: BorderRadius.circular(16),
-        clipBehavior: Clip.antiAlias,
-        child: SafeArea(
-          top: true,
-          bottom: true,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              _buildHeader(),
-              const SizedBox(height: 8),
-              const Divider(height: 1, color: Color(0x14FFFFFF)),
-              Expanded(
-                child: AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 180),
-                  transitionBuilder: (child, animation) {
-                    final begin = _animatingForward
-                        ? const Offset(0.08, 0)
-                        : const Offset(-0.08, 0);
-                    return SlideTransition(
-                      position: Tween<Offset>(begin: begin, end: Offset.zero)
-                          .animate(animation),
-                      child: FadeTransition(opacity: animation, child: child),
-                    );
-                  },
-                  child: ListView.builder(
-                    key: ValueKey<int>(_stack.length),
-                    padding: const EdgeInsets.symmetric(vertical: 8),
-                    itemCount: _page.rows.length,
-                    itemBuilder: (context, index) =>
-                        _buildRow(_page.rows[index]),
-                  ),
+    return Theme(
+      data: playerCinemaTheme(context),
+      child: SizedBox(
+        width: width,
+        height: height,
+        child: ClipRRect(
+          borderRadius: AppRadius.lgR,
+          child: BackdropFilter(
+            filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+            child: Material(
+              color: palette.panel.withValues(alpha: 0.84),
+              shape: RoundedRectangleBorder(
+                borderRadius: AppRadius.lgR,
+                side: BorderSide(color: palette.hudBorder),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: SafeArea(
+                top: true,
+                bottom: true,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _buildHeader(palette),
+                    const SizedBox(height: 8),
+                    Divider(height: 1, color: palette.hudBorder),
+                    Expanded(
+                      child: AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 180),
+                        transitionBuilder: (child, animation) {
+                          final begin = _animatingForward
+                              ? const Offset(0.08, 0)
+                              : const Offset(-0.08, 0);
+                          return SlideTransition(
+                            position:
+                                Tween<Offset>(begin: begin, end: Offset.zero)
+                                    .animate(animation),
+                            child: FadeTransition(opacity: animation, child: child),
+                          );
+                        },
+                        child: ListView.builder(
+                          key: ValueKey<int>(_stack.length),
+                          padding: const EdgeInsets.symmetric(vertical: 8),
+                          itemCount: _page.rows.length,
+                          itemBuilder: (context, index) =>
+                              _buildRow(_page.rows[index], palette),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
-            ],
+            ),
           ),
         ),
       ),
     );
   }
 
-  Widget _buildHeader() {
+  Widget _buildHeader(PlayerColors palette) {
     final canPop = _stack.length > 1;
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 14, 12, 6),
@@ -186,17 +202,17 @@ class _PlayerMenuSheetState extends State<PlayerMenuSheet> {
             width: 36,
             child: canPop
                 ? Material(
-                    color: const Color(0x1AFFFFFF),
-                    borderRadius: BorderRadius.circular(10),
+                    color: const Color(0x18FFFFFF),
+                    borderRadius: AppRadius.smR,
                     child: InkWell(
-                      borderRadius: BorderRadius.circular(10),
+                      borderRadius: AppRadius.smR,
                       onTap: _pop,
-                      child: const SizedBox(
+                      child: SizedBox(
                         width: 36,
                         height: 36,
                         child: Icon(
                           Icons.arrow_back_rounded,
-                          color: Color(0xFFE8E8E8),
+                          color: palette.foreground,
                           size: 20,
                         ),
                       ),
@@ -208,8 +224,8 @@ class _PlayerMenuSheetState extends State<PlayerMenuSheet> {
             child: Text(
               _page.title,
               textAlign: TextAlign.center,
-              style: const TextStyle(
-                color: Color(0xFFE8E8E8),
+              style: TextStyle(
+                color: palette.foreground,
                 fontSize: 16,
                 fontWeight: FontWeight.w600,
                 height: 1.25,
@@ -219,25 +235,26 @@ class _PlayerMenuSheetState extends State<PlayerMenuSheet> {
           if (_page.countText != null)
             Text(
               _page.countText!,
-              style: const TextStyle(
-                color: Color(0x99E8E8E8),
+              style: TextStyle(
+                color: palette.foregroundDim,
                 fontSize: 12,
                 fontWeight: FontWeight.w500,
+                fontFeatures: const [FontFeature.tabularFigures()],
               ),
             ),
           const SizedBox(width: 10),
           Material(
-            color: const Color(0x1AFFFFFF),
-            borderRadius: BorderRadius.circular(10),
+            color: const Color(0x18FFFFFF),
+            borderRadius: AppRadius.smR,
             child: InkWell(
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: AppRadius.smR,
               onTap: () => Navigator.maybePop(context),
-              child: const SizedBox(
+              child: SizedBox(
                 width: 36,
                 height: 36,
                 child: Icon(
                   Icons.close_rounded,
-                  color: Color(0xFFE8E8E8),
+                  color: palette.foreground,
                   size: 20,
                 ),
               ),
@@ -248,15 +265,15 @@ class _PlayerMenuSheetState extends State<PlayerMenuSheet> {
     );
   }
 
-  Widget _buildRow(PlayerMenuRow row) {
+  Widget _buildRow(PlayerMenuRow row, PlayerColors palette) {
     if (row.sectionTitle != null) {
       return Padding(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
         child: Text(
           row.sectionTitle!,
-          style: const TextStyle(
-            color: Color(0x99E8E8E8),
-            fontSize: 12,
+          style: TextStyle(
+            color: palette.foregroundDim,
+            fontSize: 11.5,
             fontWeight: FontWeight.w600,
             letterSpacing: 0.2,
           ),
@@ -273,25 +290,33 @@ class _PlayerMenuSheetState extends State<PlayerMenuSheet> {
 
     final label = row.label ?? '';
     final hasChildren = row.children != null && row.children!.isNotEmpty;
-    final labelColor =
-        row.selected ? const Color(0xFFE8E8E8) : const Color(0xCCE8E8E8);
+    final disabled = !hasChildren && row.onTap == null;
+    final labelColor = row.selected
+        ? palette.accent
+        : (disabled
+            ? palette.foregroundFaint
+            : palette.foreground.withValues(alpha: 0.88));
 
     return Material(
-      color: row.selected ? const Color(0x18FFFFFF) : Colors.transparent,
+      color: row.selected
+          ? palette.accent.withValues(alpha: 0.14)
+          : Colors.transparent,
       child: DecoratedBox(
         decoration: const BoxDecoration(
           border: Border(
-            bottom: BorderSide(color: Color(0x18FFFFFF), width: 1),
+            bottom: BorderSide(color: Color(0x0EFFFFFF), width: 1),
           ),
         ),
         child: InkWell(
-          onTap: () {
-            if (hasChildren) {
-              _push(row.children!, row.label ?? '', null);
-            } else {
-              row.onTap?.call();
-            }
-          },
+          onTap: disabled
+              ? null
+              : () {
+                  if (hasChildren) {
+                    _push(row.children!, row.label ?? '', null);
+                  } else {
+                    row.onTap?.call();
+                  }
+                },
           child: SizedBox(
             height: PlayerMenuSheet.rowHeight,
             child: Padding(
@@ -315,13 +340,15 @@ class _PlayerMenuSheetState extends State<PlayerMenuSheet> {
                   if (row.value != null) ...[
                     const SizedBox(width: 8),
                     ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 112),
+                      constraints: const BoxConstraints(maxWidth: 116),
                       child: Text(
                         row.value!,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: Color(0x99E8E8E8),
+                        style: TextStyle(
+                          color: row.selected
+                              ? palette.accent.withValues(alpha: 0.85)
+                              : palette.foregroundDim,
                           fontSize: 12,
                           height: 1.2,
                         ),
@@ -330,18 +357,16 @@ class _PlayerMenuSheetState extends State<PlayerMenuSheet> {
                   ],
                   const SizedBox(width: 8),
                   if (hasChildren)
-                    const Icon(
+                    Icon(
                       Icons.chevron_right_rounded,
                       size: 20,
-                      color: Color(0x66FFFFFF),
+                      color: palette.foregroundFaint,
                     )
                   else
                     Icon(
                       Icons.check_rounded,
                       size: 18,
-                      color: row.selected
-                          ? const Color(0xFFFFD54F)
-                          : Colors.transparent,
+                      color: row.selected ? palette.accent : Colors.transparent,
                     ),
                 ],
               ),

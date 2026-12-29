@@ -6,6 +6,7 @@ import 'package:media_kit/src/player/native/player/real.dart' as native;
 // ignore: implementation_imports
 import 'package:media_kit_video/src/utils/query_decoders.dart';
 
+import '../layout/platform_layout.dart';
 import '../logging/app_log.dart';
 
 /// Logs whether libavcodec exposes PGS / DVD sub decoders in this libmpv build.
@@ -30,11 +31,13 @@ Future<void> logMpvSubtitleDecoderSupport(Player player) async {
       'text_related=${text.take(6).join(",")}${text.length > 6 ? "..." : ""}',
     );
     if (pgs.isEmpty) {
+      final installHint = isAndroidMobileUi
+          ? 'tool/install_full_libmpv_android.sh'
+          : 'tool/install_full_libmpv_windows.ps1';
       AppLog.instance.w(
         'Subtitle',
-        'PGS decoder missing in bundled libmpv; text subtitles will be used '
-        'as fallback. If PGS support is required, bundle a libmpv build with '
-        'pgssub/dvdsub decoders and rebuild the app.',
+        'PGS decoder missing in bundled libmpv — run $installHint '
+        'then rebuild the app.',
       );
     }
   } catch (e, st) {

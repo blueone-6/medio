@@ -254,6 +254,57 @@ void main() {
       );
     });
 
+    test('production: drag into the last 8% does not snap back', () {
+      // sess 7f25 (2026-11-22 23:01): confirmed 1262s, user dragged to 1360s,
+      // playback reached 1386s / ~1400s. The confirmed position freezes inside
+      // the near-end window, so the 124s gap looked impossible at 1x and the
+      // guard rewound to 1262s — the bar bounced back while the video finished.
+      expect(
+        implausibleEndJumpTarget(
+          pos: const Duration(seconds: 1386),
+          duration: const Duration(seconds: 1400),
+          confirmedPos: const Duration(seconds: 1262),
+          confirmedAge: const Duration(seconds: 31),
+          userSeekTarget: const Duration(milliseconds: 1359700),
+          userSeekAge: const Duration(seconds: 27),
+        ),
+        isNull,
+      );
+    });
+
+    test('forward seek in the finale stays plausible while playback advances',
+        () {
+      // Same seek, checked later: the position keeps advancing at 1x from the
+      // seek target, so the allowance grows with the seek's age.
+      expect(
+        implausibleEndJumpTarget(
+          pos: const Duration(seconds: 1390),
+          duration: const Duration(seconds: 1400),
+          confirmedPos: const Duration(seconds: 1262),
+          confirmedAge: const Duration(seconds: 70),
+          userSeekTarget: const Duration(seconds: 1330),
+          userSeekAge: const Duration(seconds: 66),
+        ),
+        isNull,
+      );
+    });
+
+    test('spurious EOF right after a user seek still recovers', () {
+      // A seek to 44:00 that immediately reports the end (2s later) is still
+      // a CDN byte-range failure — the seek allowance cannot cover 60s.
+      expect(
+        implausibleEndJumpTarget(
+          pos: dur,
+          duration: dur,
+          confirmedPos: confirmed,
+          confirmedAge: const Duration(minutes: 2),
+          userSeekTarget: const Duration(minutes: 44),
+          userSeekAge: const Duration(seconds: 2),
+        ),
+        confirmed,
+      );
+    });
+
     test('confirmed near the end does not trigger recovery', () {
       expect(
         implausibleEndJumpTarget(
@@ -313,6 +364,79 @@ void main() {
           confirmedAge: const Duration(seconds: 5),
         ),
         resume,
+      );
+    });
+
+    test('sped-up playback covering the distance does not recover', () {
+      // 20→45min in 13 wall-clock minutes is ~1.9x content/wall: plausible at
+      // 2x, impossible at 1x.
+      expect(
+        implausibleEndJumpTarget(
+          pos: dur,
+          duration: dur,
+          confirmedPos: confirmed,
+          confirmedAge: const Duration(minutes: 13),
+          playbackRate: 2.0,
+        ),
+        isNull,
+      );
+    });
+
+    test('2x finale from the near-end confirmed position is plausible', () {
+      // Regression: the confirmed position stops refreshing inside the
+      // near-end window (last ~8% / 15s), so at 2x the remaining 4min plays out
+      // in 2min of wall time. A 1x assumption read that as an impossible jump
+      // and pinned the progress bar at ~91% until the video ended.
+      expect(
+        implausibleEndJumpTarget(
+          pos: dur,
+          duration: dur,
+          confirmedPos: const Duration(minutes: 41),
+          confirmedAge: const Duration(seconds: 120),
+          playbackRate: 2.0,
+        ),
+        isNull,
+      );
+    });
+
+    test('1.5x finale from the near-end confirmed position is plausible', () {
+      expect(
+        implausibleEndJumpTarget(
+          pos: dur,
+          duration: dur,
+          confirmedPos: const Duration(minutes: 41),
+          confirmedAge: const Duration(seconds: 160), // 240s / 1.5
+          playbackRate: 1.5,
+        ),
+        isNull,
+      );
+    });
+
+    test('spurious EOF at 2x still recovers', () {
+      // Same final jump, but the wall-clock time says nothing played: the
+      // rate-aware check must not weaken the CDN byte-range failure detection.
+      expect(
+        implausibleEndJumpTarget(
+          pos: dur,
+          duration: dur,
+          confirmedPos: const Duration(minutes: 41),
+          confirmedAge: const Duration(seconds: 2),
+          playbackRate: 2.0,
+        ),
+        const Duration(minutes: 41),
+      );
+    });
+
+    test('a zero/invalid rate falls back to 1x', () {
+      expect(
+        implausibleEndJumpTarget(
+          pos: dur,
+          duration: dur,
+          confirmedPos: confirmed,
+          confirmedAge: const Duration(minutes: 5),
+          playbackRate: 0,
+        ),
+        confirmed,
       );
     });
   });

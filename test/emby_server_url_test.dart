@@ -31,6 +31,17 @@ void main() {
       );
     });
 
+    test('no scheme on public host only tries https (no cleartext downgrade)', () {
+      expect(
+        embyServerUrlCandidates('emby.example.com:8095'),
+        ['https://emby.example.com:8095'],
+      );
+      expect(
+        embyServerUrlCandidates('203.0.113.10:8095'),
+        ['https://203.0.113.10:8095'],
+      );
+    });
+
     test('empty input returns empty list', () {
       expect(embyServerUrlCandidates(''), isEmpty);
       expect(embyServerUrlCandidates('   '), isEmpty);
@@ -48,6 +59,17 @@ void main() {
     test('builds emby root without port uses scheme default', () {
       expect(
         embyApiRootForServerUrl('https://emby.example.com'),
+        'https://emby.example.com/emby',
+      );
+    });
+
+    test('does not duplicate /emby when server URL already ends with /emby', () {
+      expect(
+        embyApiRootForServerUrl('http://192.168.1.10:8096/emby'),
+        'http://192.168.1.10:8096/emby',
+      );
+      expect(
+        embyApiRootForServerUrl('https://emby.example.com/emby/'),
         'https://emby.example.com/emby',
       );
     });

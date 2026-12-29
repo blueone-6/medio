@@ -38,6 +38,8 @@ class PlayerGestureLayer extends StatefulWidget {
     this.onHoldSpeedChanged,
     this.isPlaying = true,
     this.player,
+    this.seekChapterPreviewBuilder,
+    this.imageHeaders = const <String, String>{},
   });
 
   final Widget child;
@@ -60,6 +62,9 @@ class PlayerGestureLayer extends StatefulWidget {
   /// and to show the paused gesture cheat-sheet.
   final bool isPlaying;
   final dynamic player;
+  final ({String? title, String? imageUrl})? Function(Duration target)?
+      seekChapterPreviewBuilder;
+  final Map<String, String> imageHeaders;
 
   @override
   State<PlayerGestureLayer> createState() => _PlayerGestureLayerState();
@@ -151,7 +156,7 @@ class _PlayerGestureLayerState extends State<PlayerGestureLayer> {
     double value = 0,
     int seekSeconds = 0,
   }) {
-    if (!isAndroidMobileUi) return;
+    if (!isAndroidMobileUi || !mounted) return;
     setState(() {
       _hudKind = kind;
       _hudVisible = true;
@@ -250,6 +255,7 @@ class _PlayerGestureLayerState extends State<PlayerGestureLayer> {
     _panStartLocal = null;
     _volumeBaseline = null;
     _brightnessBaseline = null;
+    _brightnessDragGen++;
   }
 
   void _onPanCancel() {
@@ -260,6 +266,7 @@ class _PlayerGestureLayerState extends State<PlayerGestureLayer> {
     _panStartLocal = null;
     _volumeBaseline = null;
     _brightnessBaseline = null;
+    _brightnessDragGen++;
   }
 
   Duration? _seekTargetDuration() {
@@ -325,19 +332,28 @@ class _PlayerGestureLayerState extends State<PlayerGestureLayer> {
   static int _seekStepForDuration(Duration held) =>
       gestureSeekStepForHold(held);
 
+  int _brightnessDragGen = 0;
+
   Future<void> _applyBrightnessFromTotalDy(
     double totalDy,
     double height,
   ) async {
     if (!isAndroidMobileUi || height <= 0) return;
+    final gen = _brightnessDragGen;
     try {
       final sb = ScreenBrightness();
-      _brightnessBaseline ??= await sb.application;
-      final baseline = _brightnessBaseline!;
+      var baseline = _brightnessBaseline;
+      if (baseline == null) {
+        baseline = await sb.application;
+        if (!mounted || gen != _brightnessDragGen) return;
+        _brightnessBaseline ??= baseline;
+        baseline = _brightnessBaseline!;
+      }
       final delta =
           -(totalDy / height) * _brightnessRangePerFullHeight;
       final next = (baseline + delta).clamp(0.0, 1.0);
       await sb.setApplicationScreenBrightness(next);
+      if (!mounted || gen != _brightnessDragGen) return;
       _showHud(PlayerGestureHudKind.brightness, value: next);
       widget.onBrightnessDelta?.call(next - baseline);
     } catch (_) {
@@ -477,6 +493,13 @@ class _PlayerGestureLayerState extends State<PlayerGestureLayer> {
           seekSeconds: _hudSeekSeconds,
           seekTarget: seekTarget,
           seekDuration: seekDur > Duration.zero ? seekDur : null,
+          seekChapterTitle: seekTarget != null
+              ? widget.seekChapterPreviewBuilder?.call(seekTarget)?.title
+              : null,
+          seekPreviewImageUrl: seekTarget != null
+              ? widget.seekChapterPreviewBuilder?.call(seekTarget)?.imageUrl
+              : null,
+          seekPreviewImageHeaders: widget.imageHeaders,
         ),
         if (_rippleCenter != null)
           PlayerGestureDoubleTapRipple(

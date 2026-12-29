@@ -59,3 +59,33 @@ Duration reResolveDelay(int attempt) {
   final index = attempt - 1;
   return index >= schedule.length ? schedule.last : schedule[index];
 }
+
+/// 115's CDN answers `403 {"message":"115 pmt 4-2"}` when too many byte-range
+/// requests for one signed URL arrive at once.
+///
+/// This is **not** an expired signature: the URL is still valid, and the right
+/// answer is to slow down and retry the same URL. Treating it like an expiry
+/// (which is what the transport used to do) switches the whole route to the
+/// per-request Emby 307 URL, so every later block pays an Emby round trip —
+/// measured at 1.5 s each on a strm library, which reads as "buffering".
+bool isCdnRateLimit({required int? statusCode, required String body}) {
+  if (statusCode != 403) return false;
+  final lower = body.toLowerCase();
+  // 115: "115 pmt N-M". Other providers' throttles are less documented; only
+  // the known marker is treated as rate limiting so an actual expiry still
+  // takes the refresh path.
+  return lower.contains('115 pmt');
+}
+
+/// Backoff before retrying a rate-limited block; jittered by the caller so a
+/// burst does not re-synchronise.
+Duration rateLimitRetryDelay(int attempt) {
+  const schedule = <Duration>[
+    Duration(milliseconds: 250),
+    Duration(milliseconds: 600),
+    Duration(milliseconds: 1200),
+  ];
+  if (attempt <= 1) return schedule.first;
+  final index = attempt - 1;
+  return index >= schedule.length ? schedule.last : schedule[index];
+}

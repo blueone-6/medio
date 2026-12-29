@@ -1,3 +1,18 @@
+/// Non-fatal mpv `[vd]`/`[ad]` probe error emitted while walking hardware
+/// decoder candidates (e.g. `av1_cuvid` on a GPU without AV1 hwdec) before
+/// mpv automatically falls back to software decoding.
+///
+/// If mpv truly has no usable decoder at all, it immediately follows with
+/// `"Failed to initialize a decoder for codec '...'"`, which is handled by
+/// [isRecoverablePlayerCodecError].
+bool isNonFatalHwdecProbeError(String text) {
+  final lower = text.trim().toLowerCase();
+  return lower == 'could not open codec.' ||
+      lower == 'could not open codec' ||
+      lower.contains('hwaccel initialisation returned error') ||
+      lower.contains('error while decoding frame (hardware decoding)');
+}
+
 /// FFmpeg / mpv decoder init failures for unsupported audio/video codecs.
 bool isRecoverablePlayerCodecError(String text) {
   final lower = text.toLowerCase();

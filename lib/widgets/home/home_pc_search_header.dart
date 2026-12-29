@@ -10,11 +10,12 @@ class HomePcSearchHeader extends StatefulWidget {
   const HomePcSearchHeader({
     super.key,
     this.query,
-    this.hintText = '搜索电影、剧集、演员...',
+    this.hintText = '搜索电影、剧集...',
     this.onChanged,
     this.onSubmitted,
     this.onTap,
     this.focusNode,
+    this.trailing,
   });
 
   /// When non-null, renders as an inline editable search field.
@@ -24,6 +25,7 @@ class HomePcSearchHeader extends StatefulWidget {
   final ValueChanged<String>? onSubmitted;
   final VoidCallback? onTap;
   final FocusNode? focusNode;
+  final Widget? trailing;
 
   @override
   State<HomePcSearchHeader> createState() => _HomePcSearchHeaderState();
@@ -69,62 +71,77 @@ class _HomePcSearchHeaderState extends State<HomePcSearchHeader> {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final isDark = cs.brightness == Brightness.dark;
 
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: cs.surfaceContainer,
-        border: Border(
-          bottom: BorderSide(color: cs.outlineVariant.withValues(alpha: 0.55)),
+    final searchPill = MouseRegion(
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: Material(
+        color: isDark
+            ? cs.surfaceContainerHigh.withValues(alpha: 0.72)
+            : cs.surfaceContainerLowest,
+        shape: RoundedRectangleBorder(
+          borderRadius: AppRadius.pillR,
+          side: BorderSide(
+            color: _focused
+                ? cs.primary.withValues(alpha: 0.65)
+                : cs.outlineVariant.withValues(alpha: isDark ? 0.35 : 0.65),
+            width: _focused ? 1.5 : 1,
+          ),
         ),
+        clipBehavior: Clip.antiAlias,
+        child: _isInlineSearch
+            ? _InlineSearchField(
+                controller: _controller,
+                hintText: widget.hintText,
+                focused: _focused,
+                hovered: _hovered,
+                onFocusChange: (f) => setState(() => _focused = f),
+                onChanged: widget.onChanged,
+                onSubmitted: widget.onSubmitted,
+                onClear: _clear,
+                focusNode: widget.focusNode,
+              )
+            : _SearchEntryButton(
+                hintText: widget.hintText,
+                focused: _focused,
+                hovered: _hovered,
+                onFocusChange: (f) => setState(() => _focused = f),
+                onTap: widget.onTap,
+              ),
       ),
-      child: Align(
-        alignment: Alignment.topCenter,
-        child: ConstrainedBox(
-          constraints:
-              const BoxConstraints(maxWidth: HomeLayout.pcContentMaxWidth),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(
-              HomeLayout.horizontalMargin,
-              AppSpacing.sm,
-              HomeLayout.horizontalMargin,
-              AppSpacing.sm,
-            ),
-            child: MouseRegion(
-              onEnter: (_) => setState(() => _hovered = true),
-              onExit: (_) => setState(() => _hovered = false),
-              child: Material(
-                color: cs.surfaceContainerHigh,
-                shape: RoundedRectangleBorder(
-                  borderRadius: AppRadius.pillR,
-                  side: BorderSide(
-                    color: _focused
-                        ? cs.primary.withValues(alpha: 0.55)
-                        : cs.outlineVariant.withValues(alpha: 0.45),
-                    width: _focused ? 2 : 1,
+    );
+
+    return Align(
+      alignment: Alignment.topCenter,
+      child: ConstrainedBox(
+        constraints:
+            const BoxConstraints(maxWidth: HomeLayout.pcContentMaxWidth),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(
+            HomeLayout.horizontalMargin,
+            AppSpacing.lg,
+            HomeLayout.horizontalMargin,
+            AppSpacing.xs,
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth: _isInlineSearch ? double.infinity : 420,
+                    ),
+                    child: searchPill,
                   ),
                 ),
-                clipBehavior: Clip.antiAlias,
-                child: _isInlineSearch
-                    ? _InlineSearchField(
-                        controller: _controller,
-                        hintText: widget.hintText,
-                        focused: _focused,
-                        hovered: _hovered,
-                        onFocusChange: (f) => setState(() => _focused = f),
-                        onChanged: widget.onChanged,
-                        onSubmitted: widget.onSubmitted,
-                        onClear: _clear,
-                        focusNode: widget.focusNode,
-                      )
-                    : _SearchEntryButton(
-                        hintText: widget.hintText,
-                        focused: _focused,
-                        hovered: _hovered,
-                        onFocusChange: (f) => setState(() => _focused = f),
-                        onTap: widget.onTap,
-                      ),
               ),
-            ),
+              if (widget.trailing != null) ...[
+                const SizedBox(width: AppSpacing.sm),
+                widget.trailing!,
+              ],
+            ],
           ),
         ),
       ),
@@ -158,9 +175,10 @@ class _InlineSearchField extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final hasText = controller.text.isNotEmpty;
 
     return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
       onFocusChange: onFocusChange,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
@@ -196,21 +214,27 @@ class _InlineSearchField extends StatelessWidget {
                 ),
               ),
             ),
-            if (hasText)
-              GestureDetector(
-                onTap: onClear,
-                child: Tooltip(
-                  message: '清空搜索',
-                  child: Padding(
-                    padding: const EdgeInsets.only(left: AppSpacing.xs),
-                    child: Icon(
-                      Icons.close_rounded,
-                      size: 16,
-                      color: cs.onSurfaceVariant,
+            ListenableBuilder(
+              listenable: controller,
+              builder: (context, _) {
+                if (controller.text.isEmpty) return const SizedBox.shrink();
+                return InkWell(
+                  onTap: onClear,
+                  borderRadius: BorderRadius.circular(12),
+                  child: Tooltip(
+                    message: '清空搜索',
+                    child: Padding(
+                      padding: const EdgeInsets.only(left: AppSpacing.xs),
+                      child: Icon(
+                        Icons.close_rounded,
+                        size: 16,
+                        color: cs.onSurfaceVariant,
+                      ),
                     ),
                   ),
-                ),
-              ),
+                );
+              },
+            ),
           ],
         ),
       ),
@@ -239,14 +263,13 @@ class _SearchEntryButton extends StatelessWidget {
 
     return Semantics(
       button: true,
-      label: '搜索电影、剧集、演员，快捷键 Ctrl+F',
-      child: Focus(
+      label: '搜索电影、剧集，快捷键 Ctrl+F',
+      child: InkWell(
+        onTap: onTap,
         onFocusChange: onFocusChange,
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: AppRadius.pillR,
-          hoverColor: cs.onSurface.withValues(alpha: 0.06),
-          focusColor: cs.primary.withValues(alpha: 0.08),
+        borderRadius: AppRadius.pillR,
+        hoverColor: cs.onSurface.withValues(alpha: 0.06),
+        focusColor: cs.primary.withValues(alpha: 0.08),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
             child: Row(
@@ -265,7 +288,6 @@ class _SearchEntryButton extends StatelessWidget {
             ),
           ),
         ),
-      ),
-    );
+      );
   }
 }

@@ -1,17 +1,23 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 
+import '../../core/player/chapter_timeline.dart';
 import '../../core/player/exo/exo_track_selection.dart';
 import '../../core/player/exo/video_fit_mode.dart';
 import '../../core/player/player_av_sync.dart';
+import '../../core/player/skip_intro_outro.dart';
 import '../../core/player/subtitle_offset.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_radius.dart';
+import '../../models/emby/emby_chapter.dart';
 import '../../models/emby/emby_subtitle_option.dart';
 import 'offset_stepper.dart';
+import 'player_hud_surface.dart';
 import 'player_menu_sheet.dart';
+import 'timeline_chapter_preview.dart';
 
 /// Bottom playback bar for the ExoPlayer phone screen.
 ///
@@ -55,6 +61,17 @@ class ExoPlayerControls extends StatefulWidget {
     this.onNextEpisode,
     this.episodeListOpen = false,
     this.onToggleEpisodeList,
+    this.hasSkipConfig = false,
+    this.onOpenSkipSettings,
+    this.danmakuEnabled = false,
+    this.onOpenDanmakuSettings,
+    this.onOpenSubtitleStyle,
+    this.onEnterPip,
+    this.chapters = const [],
+    this.introWindow,
+    this.outroTrigger,
+    this.chapterImageUrlBuilder,
+    this.imageHeaders = const <String, String>{},
     this.onUserInteraction,
   });
 
@@ -117,6 +134,17 @@ class ExoPlayerControls extends StatefulWidget {
   final VoidCallback? onNextEpisode;
   final bool episodeListOpen;
   final VoidCallback? onToggleEpisodeList;
+  final bool hasSkipConfig;
+  final VoidCallback? onOpenSkipSettings;
+  final bool danmakuEnabled;
+  final VoidCallback? onOpenDanmakuSettings;
+  final VoidCallback? onOpenSubtitleStyle;
+  final VoidCallback? onEnterPip;
+  final List<EmbyChapter> chapters;
+  final SkipIntroWindow? introWindow;
+  final ({Duration triggerAt, bool isEarlyOutro})? outroTrigger;
+  final String? Function(EmbyChapter chapter)? chapterImageUrlBuilder;
+  final Map<String, String> imageHeaders;
   final VoidCallback? onUserInteraction;
 
   @override
@@ -144,7 +172,6 @@ class _ExoPlayerControlsState extends State<ExoPlayerControls> {
   static const _hitSize = 44.0;
   static const _iconSize = 24.0;
   static const _btnSpacing = 6.0;
-  static const _groupSpacing = 12.0;
   static const _barPadding = EdgeInsets.symmetric(horizontal: 16, vertical: 6);
   static const _playbackRates = <double>[0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
   static const _volumeAutoHideDelay = Duration(seconds: 3);
@@ -323,6 +350,38 @@ class _ExoPlayerControlsState extends State<ExoPlayerControls> {
           onReset: reset,
         ),
       ),
+      if (widget.onOpenSubtitleStyle != null) ...[
+        const PlayerMenuRow(sectionTitle: '字幕外观'),
+        PlayerMenuRow(
+          label: '字幕外观精调',
+          value: '描边 / 阴影 / 位置',
+          onTap: () {
+            popSheet();
+            widget.onOpenSubtitleStyle?.call();
+          },
+        ),
+      ],
+      if (widget.onEnterPip != null) ...[
+        const PlayerMenuRow(sectionTitle: '小窗播放'),
+        PlayerMenuRow(
+          label: '画中画 (PiP)',
+          onTap: () {
+            popSheet();
+            widget.onEnterPip?.call();
+          },
+        ),
+      ],
+      if (widget.onOpenDanmakuSettings != null) ...[
+        const PlayerMenuRow(sectionTitle: '弹幕'),
+        PlayerMenuRow(
+          label: '弹幕设置',
+          value: widget.danmakuEnabled ? '已开启' : '关闭',
+          onTap: () {
+            popSheet();
+            widget.onOpenDanmakuSettings?.call();
+          },
+        ),
+      ],
     ];
     return rows;
   }
@@ -330,6 +389,7 @@ class _ExoPlayerControlsState extends State<ExoPlayerControls> {
   Future<void> _showSubtitlePicker() async {
     _notify();
     await widget.onRefreshTracks?.call();
+    if (!mounted) return;
     await _showPlayerMenuSheet(
       title: '字幕',
       showCount: true,
@@ -393,6 +453,7 @@ class _ExoPlayerControlsState extends State<ExoPlayerControls> {
   Future<void> _showAudioPicker() async {
     _notify();
     await widget.onRefreshTracks?.call();
+    if (!mounted) return;
     await _showPlayerMenuSheet(
       title: '音轨',
       showCount: true,
@@ -405,23 +466,26 @@ class _ExoPlayerControlsState extends State<ExoPlayerControls> {
   Widget _spacer(double w) => SizedBox(width: w);
 
   Widget _playButton() {
+    final palette = context.playerColors;
     return Container(
-      width: 40,
-      height: 40,
+      width: 42,
+      height: 42,
       decoration: BoxDecoration(
-        color: context.playerColors.accent,
-        borderRadius: AppRadius.smR,
+        color: palette.accent,
+        borderRadius: AppRadius.mdR,
       ),
       child: IconButton(
         style: IconButton.styleFrom(
           iconSize: 24,
-          foregroundColor: const Color(0xFF1A1A1A),
+          foregroundColor: AppColors.contrastForeground(palette.accent),
           padding: EdgeInsets.zero,
           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
         ),
         tooltip: widget.state.isPlaying ? '暂停' : '播放',
         icon: Icon(
-          widget.state.isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
+          widget.state.isPlaying
+              ? Icons.pause_rounded
+              : Icons.play_arrow_rounded,
         ),
         onPressed: _playPause,
       ),
@@ -495,14 +559,19 @@ class _ExoPlayerControlsState extends State<ExoPlayerControls> {
   }
 
   Widget _buildRateMenu() {
-    final accent = context.playerColors.accent;
+    final palette = context.playerColors;
+    final accent = palette.accent;
+    final activeRate = (widget.speed - 1.0).abs() > 0.01;
     return PopupMenuButton<double>(
       tooltip: '倍速',
-      color: const Color(0xF21A1A1A),
+      color: palette.panelRaised,
       surfaceTintColor: Colors.transparent,
       shadowColor: Colors.black54,
       elevation: 10,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      shape: RoundedRectangleBorder(
+        borderRadius: AppRadius.mdR,
+        side: BorderSide(color: palette.hudBorder),
+      ),
       onOpened: _notify,
       itemBuilder: (ctx) => [
         for (final r in _playbackRates)
@@ -514,6 +583,9 @@ class _ExoPlayerControlsState extends State<ExoPlayerControls> {
               style: TextStyle(
                 color: widget.speed == r ? accent : _foreground,
                 fontSize: 13,
+                fontWeight:
+                    widget.speed == r ? FontWeight.w600 : FontWeight.w400,
+                fontFeatures: const [FontFeature.tabularFigures()],
               ),
             ),
           ),
@@ -522,14 +594,30 @@ class _ExoPlayerControlsState extends State<ExoPlayerControls> {
         _notify();
         widget.onRatePicked(r);
       },
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8),
-        child: Text(
-          widget.speed == 1.0 ? '倍速' : '${_trimRate(widget.speed)}x',
-          style: const TextStyle(
-            color: _foreground,
-            fontSize: 13,
-            fontWeight: FontWeight.w500,
+      child: Container(
+        height: 30,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        decoration: BoxDecoration(
+          color: activeRate
+              ? accent.withValues(alpha: 0.16)
+              : const Color(0x16FFFFFF),
+          borderRadius: AppRadius.smR,
+          border: Border.all(
+            color: activeRate
+                ? accent.withValues(alpha: 0.45)
+                : palette.hudBorder,
+          ),
+        ),
+        child: Center(
+          child: Text(
+            widget.speed == 1.0 ? '倍速' : '${_trimRate(widget.speed)}x',
+            style: TextStyle(
+              color: activeRate ? accent : _foreground,
+              fontSize: 12.5,
+              fontWeight: activeRate ? FontWeight.w600 : FontWeight.w500,
+              height: 1,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
           ),
         ),
       ),
@@ -542,52 +630,59 @@ class _ExoPlayerControlsState extends State<ExoPlayerControls> {
   }
 
   Widget _buildVolumePopover() {
+    final palette = context.playerColors;
     final vol = widget.state.volume;
-    return Container(
-      width: 260,
-      padding: const EdgeInsets.fromLTRB(14, 8, 8, 8),
-      decoration: BoxDecoration(
-        color: const Color(0xE61A1A1A),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: const Color(0x1AFFFFFF)),
-      ),
-      child: Row(
-        children: [
-          Icon(
-            _volumeIcon(vol),
-            color: widget.muted ? context.playerColors.accent : _foreground,
-            size: 20,
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: SliderTheme(
-              data: SliderTheme.of(context).copyWith(
-                trackHeight: 3,
-                thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
-                overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
-                activeTrackColor: context.playerColors.accent,
-                inactiveTrackColor: const Color(0x44FFFFFF),
-                thumbColor: context.playerColors.accent,
+    return SizedBox(
+      width: 264,
+      child: PlayerCinemaGlass(
+        borderRadius: AppRadius.mdR,
+        blurSigma: 14,
+        opacity: 0.88,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 8, 10, 8),
+          child: Row(
+            children: [
+              Icon(
+                _volumeIcon(vol),
+                color: widget.muted ? palette.accent : _foreground,
+                size: 20,
               ),
-              child: Slider(
-                value: vol.clamp(0.0, 100.0),
-                onChanged: _changeVolume,
+              const SizedBox(width: 10),
+              Expanded(
+                child: SliderTheme(
+                  data: SliderTheme.of(context).copyWith(
+                    trackHeight: 3,
+                    thumbShape:
+                        const RoundSliderThumbShape(enabledThumbRadius: 7),
+                    overlayShape:
+                        const RoundSliderOverlayShape(overlayRadius: 12),
+                    activeTrackColor: palette.accent,
+                    inactiveTrackColor: palette.progressTrack,
+                    thumbColor: palette.accent,
+                  ),
+                  child: Slider(
+                    value: vol.clamp(0.0, 100.0),
+                    min: 0,
+                    max: 100,
+                    onChanged: _changeVolume,
+                  ),
+                ),
               ),
-            ),
-          ),
-          SizedBox(
-            width: 34,
-            child: Text(
-              widget.muted ? '静音' : '${vol.round()}',
-              textAlign: TextAlign.right,
-              style: const TextStyle(
-                color: _foregroundDim,
-                fontSize: 11.5,
-                fontFeatures: [FontFeature.tabularFigures()],
+              SizedBox(
+                width: 34,
+                child: Text(
+                  widget.muted ? '静音' : '${vol.round()}',
+                  textAlign: TextAlign.right,
+                  style: const TextStyle(
+                    color: _foregroundDim,
+                    fontSize: 11.5,
+                    fontFeatures: [FontFeature.tabularFigures()],
+                  ),
+                ),
               ),
-            ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }
@@ -652,7 +747,49 @@ class _ExoPlayerControlsState extends State<ExoPlayerControls> {
                   tipDur = hoverDur;
                 }
                 final displayVal = displayProgress.clamp(0.0, 1.0);
-                const tipHalf = 30.0;
+                final chapterTicks = computeChapterTicks(
+                  chapters: widget.chapters,
+                  duration: dur,
+                );
+                final highlightRanges = computeTimelineHighlightRanges(
+                  introWindow: widget.introWindow,
+                  outroTrigger: widget.outroTrigger,
+                  duration: dur,
+                );
+                String? tipChapterTitle;
+                String? tipPreviewUrl;
+                if (tipDur != null) {
+                  tipChapterTitle = previewLabelForPosition(
+                    chapters: widget.chapters,
+                    introWindow: widget.introWindow,
+                    outroTrigger: widget.outroTrigger,
+                    position: tipDur,
+                  );
+                  final ch = chapterAtPosition(
+                    chapters: widget.chapters,
+                    position: tipDur,
+                  );
+                  if (ch != null) {
+                    tipPreviewUrl = widget.chapterImageUrlBuilder?.call(ch);
+                  }
+                }
+                final tipHasImage =
+                    tipPreviewUrl != null && tipPreviewUrl.trim().isNotEmpty;
+                final tipHasTitle = tipChapterTitle != null &&
+                    tipChapterTitle.trim().isNotEmpty;
+                final tipEstWidth = TimelinePreviewTooltip.estimatedWidth(
+                  hasImage: tipHasImage,
+                  hasTitle: tipHasTitle,
+                  dragging: dragging,
+                );
+                final tipTop = TimelinePreviewTooltip.topOffset(
+                  hasImage: tipHasImage,
+                  hasTitle: tipHasTitle,
+                  dragging: dragging,
+                );
+                final trackActive = dragging || hf != null;
+                final trackHeight = trackActive ? 6.0 : 4.0;
+                final thumbDiameter = trackActive ? 14.0 : 10.0;
                 return SizedBox(
                   height: 28,
                   child: Stack(
@@ -661,11 +798,13 @@ class _ExoPlayerControlsState extends State<ExoPlayerControls> {
                     children: [
                       Positioned.fill(
                         child: Center(
-                          child: Container(
-                            height: 4,
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 120),
+                            height: trackHeight,
                             decoration: BoxDecoration(
                               color: context.playerColors.progressTrack,
-                              borderRadius: BorderRadius.circular(2),
+                              borderRadius:
+                                  BorderRadius.circular(trackHeight / 2),
                             ),
                           ),
                         ),
@@ -675,32 +814,42 @@ class _ExoPlayerControlsState extends State<ExoPlayerControls> {
                           alignment: Alignment.centerLeft,
                           child: FractionallySizedBox(
                             widthFactor: displayVal,
-                            child: Container(
-                              height: 4,
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 120),
+                              height: trackHeight,
                               decoration: BoxDecoration(
-                                color: context.playerColors.progressActive,
-                                borderRadius: BorderRadius.circular(2),
+                                color: context.playerColors.accent,
+                                borderRadius:
+                                    BorderRadius.circular(trackHeight / 2),
                               ),
                             ),
                           ),
                         ),
                       ),
+                      if (chapterTicks.isNotEmpty || highlightRanges.isNotEmpty)
+                        Positioned.fill(
+                          child: TimelineChapterTrackOverlay(
+                            ticks: chapterTicks,
+                            highlightRanges: highlightRanges,
+                            playedFraction: displayVal,
+                            trackHeight: trackHeight,
+                          ),
+                        ),
                       Positioned(
-                        left: ((displayVal * w) - 4).clamp(0.0, w - 8),
+                        left: ((displayVal * w) - thumbDiameter / 2)
+                            .clamp(0.0, math.max(0.0, w - thumbDiameter)),
                         child: IgnorePointer(
-                          child: Container(
-                            width: 8,
-                            height: 8,
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 120),
+                            width: thumbDiameter,
+                            height: thumbDiameter,
                             decoration: BoxDecoration(
-                              color: context.playerColors.progressActive,
+                              color: context.playerColors.foreground,
                               shape: BoxShape.circle,
-                              boxShadow: [
-                                BoxShadow(
-                                  color: context.playerColors.progressActive
-                                      .withValues(alpha: 0.45),
-                                  blurRadius: 4,
-                                )
-                              ],
+                              border: Border.all(
+                                color: const Color(0xCC0A0A0C),
+                                width: 1.5,
+                              ),
                             ),
                           ),
                         ),
@@ -758,36 +907,19 @@ class _ExoPlayerControlsState extends State<ExoPlayerControls> {
                       ),
                       if (tipDur != null && tipFraction != null)
                         Positioned(
-                          left: (tipFraction * w - tipHalf)
-                              .clamp(4.0, w - tipHalf * 2),
-                          top: dragging ? -32 : -26,
-                          child: IgnorePointer(
-                            child: Material(
-                              color: const Color(0xE61A1A1A),
-                              borderRadius: BorderRadius.circular(6),
-                              elevation: 4,
-                              child: Padding(
-                                padding: EdgeInsets.symmetric(
-                                  horizontal: dragging ? 10 : 8,
-                                  vertical: dragging ? 5 : 4,
-                                ),
-                                child: Text(
-                                  dragging
-                                      ? '${_fmtHms(tipDur)} / ${_fmtHms(dur)}'
-                                      : _fmtHms(tipDur),
-                                  style: TextStyle(
-                                    color: _foreground,
-                                    fontSize: dragging ? 12.5 : 11.5,
-                                    fontWeight: dragging
-                                        ? FontWeight.w600
-                                        : FontWeight.normal,
-                                    fontFeatures: const [
-                                      FontFeature.tabularFigures()
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ),
+                          left: computeTooltipLeft(
+                            fraction: tipFraction,
+                            trackWidth: w,
+                            tooltipWidth: tipEstWidth,
+                          ),
+                          top: tipTop,
+                          child: TimelinePreviewTooltip(
+                            formattedTime: _fmtHms(tipDur),
+                            formattedDuration: _fmtHms(dur),
+                            dragging: dragging,
+                            chapterTitle: tipChapterTitle,
+                            previewImageUrl: tipPreviewUrl,
+                            imageHeaders: widget.imageHeaders,
                           ),
                         ),
                     ],
@@ -862,64 +994,100 @@ class _ExoPlayerControlsState extends State<ExoPlayerControls> {
   /// Landscape: full 3-column layout like [PlayerControls].
   Widget _buildLandscapeRow() {
     final accent = context.playerColors.accent;
+    const wingGap = 4.0;
     return Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
       Expanded(
         child: Align(
           alignment: Alignment.centerLeft,
-          child: Row(mainAxisSize: MainAxisSize.min, children: [
-            _compactIconBtn(
-              _volumeIcon(widget.state.volume),
-              '音量',
-              _foreground,
-              _showVolumeSlider,
-            ),
-            _spacer(_groupSpacing),
-            _buildRateMenu(),
-            _spacer(_groupSpacing),
-            _buildFitModeButton(withLabel: true),
-            _spacer(_groupSpacing),
-            _compactIconBtn(
-              Icons.closed_caption_rounded,
-              '字幕',
-              _foreground,
-              () => unawaited(_showSubtitlePicker()),
-            ),
-          ]),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              _compactIconBtn(
+                _volumeIcon(widget.state.volume),
+                '音量',
+                _foreground,
+                _showVolumeSlider,
+              ),
+              _spacer(wingGap),
+              _buildRateMenu(),
+              _spacer(wingGap),
+              _buildFitModeButton(withLabel: true),
+              _spacer(wingGap),
+              _compactIconBtn(
+                Icons.closed_caption_rounded,
+                '字幕',
+                _foreground,
+                () => unawaited(_showSubtitlePicker()),
+              ),
+            ]),
+          ),
         ),
       ),
       _buildTransportGroup(),
       Expanded(
         child: Align(
           alignment: Alignment.centerRight,
-          child: Row(mainAxisSize: MainAxisSize.min, children: [
-            _compactIconBtn(
-              Icons.audiotrack_rounded,
-              '音轨',
-              _foreground,
-              () => unawaited(_showAudioPicker()),
-            ),
-            _spacer(_groupSpacing),
-            if (widget.showEpisodeControls &&
-                widget.onToggleEpisodeList != null)
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerRight,
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
               _compactIconBtn(
-                widget.episodeListOpen
-                    ? Icons.playlist_play_rounded
-                    : Icons.playlist_play_outlined,
-                '选集',
-                widget.episodeListOpen ? accent : _foreground,
-                widget.onToggleEpisodeList,
-              ),
-            if (widget.showEpisodeControls &&
-                widget.onToggleEpisodeList != null)
-              _spacer(_groupSpacing),
-            if (widget.onToggleFullScreen != null)
-              _compactIconBtn(
-                widget.isFullScreen ? Icons.fullscreen_exit : Icons.fullscreen,
-                widget.isFullScreen ? '退出全屏' : '全屏',
+                Icons.audiotrack_rounded,
+                '音轨',
                 _foreground,
-                widget.onToggleFullScreen,
+                () => unawaited(_showAudioPicker()),
               ),
-          ]),
+              _spacer(wingGap),
+              if (widget.showEpisodeControls &&
+                  widget.onToggleEpisodeList != null) ...[
+                _compactIconBtn(
+                  widget.episodeListOpen
+                      ? Icons.playlist_play_rounded
+                      : Icons.playlist_play_outlined,
+                  '选集',
+                  widget.episodeListOpen ? accent : _foreground,
+                  widget.onToggleEpisodeList,
+                ),
+                _spacer(wingGap),
+              ],
+              if (widget.showEpisodeControls &&
+                  widget.onOpenSkipSettings != null) ...[
+                _compactIconBtn(
+                  Icons.fast_forward_rounded,
+                  '片头片尾',
+                  widget.hasSkipConfig ? accent : _foreground,
+                  widget.onOpenSkipSettings,
+                ),
+                _spacer(wingGap),
+              ],
+              if (widget.onOpenDanmakuSettings != null) ...[
+                _compactIconBtn(
+                  Icons.comment_outlined,
+                  '弹幕设置',
+                  widget.danmakuEnabled ? accent : _foreground,
+                  widget.onOpenDanmakuSettings,
+                ),
+                _spacer(wingGap),
+              ],
+              if (widget.onEnterPip != null) ...[
+                _compactIconBtn(
+                  Icons.picture_in_picture_alt_rounded,
+                  '画中画',
+                  _foreground,
+                  widget.onEnterPip,
+                ),
+                _spacer(wingGap),
+              ],
+              if (widget.onToggleFullScreen != null)
+                _compactIconBtn(
+                  widget.isFullScreen ? Icons.fullscreen_exit : Icons.fullscreen,
+                  widget.isFullScreen ? '退出全屏' : '全屏',
+                  _foreground,
+                  widget.onToggleFullScreen,
+                ),
+            ]),
+          ),
         ),
       ),
     ]);
@@ -942,9 +1110,12 @@ class _ExoPlayerControlsState extends State<ExoPlayerControls> {
             width: sideWidth,
             child: Align(
               alignment: Alignment.centerLeft,
-              child: (widget.showEpisodeControls &&
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (widget.showEpisodeControls &&
                       widget.onToggleEpisodeList != null)
-                  ? _compactIconBtn(
+                    _compactIconBtn(
                       widget.episodeListOpen
                           ? Icons.playlist_play_rounded
                           : Icons.playlist_play_outlined,
@@ -953,8 +1124,28 @@ class _ExoPlayerControlsState extends State<ExoPlayerControls> {
                           ? context.playerColors.accent
                           : _foreground,
                       widget.onToggleEpisodeList,
+                    ),
+                  if (widget.showEpisodeControls &&
+                      widget.onOpenSkipSettings != null)
+                    _compactIconBtn(
+                      Icons.fast_forward_rounded,
+                      '片头片尾',
+                      widget.hasSkipConfig
+                          ? context.playerColors.accent
+                          : _foreground,
+                      widget.onOpenSkipSettings,
                     )
-                  : null,
+                  else if (widget.onOpenDanmakuSettings != null)
+                    _compactIconBtn(
+                      Icons.comment_outlined,
+                      '弹幕设置',
+                      widget.danmakuEnabled
+                          ? context.playerColors.accent
+                          : _foreground,
+                      widget.onOpenDanmakuSettings,
+                    ),
+                ],
+              ),
             ),
           ),
           Expanded(
@@ -1009,14 +1200,7 @@ class _ExoPlayerControlsState extends State<ExoPlayerControls> {
           ),
         DecoratedBox(
           decoration: const BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [
-                Color(0x00121212),
-                Color(0xCC0A0A0A),
-              ],
-            ),
+            gradient: PlayerCinemaScrim.bottom,
           ),
           child: SafeArea(
             top: false,

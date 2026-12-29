@@ -56,42 +56,52 @@ class _RecordingNativePlayer extends NativePlayer {
 }
 
 void main() {
-  test('muxed bitmap subtitle is selected after position restore', () async {
-    MediaKit.ensureInitialized(
-      libmpv: p.join(Directory.current.path, 'build', 'libmpv', 'libmpv-2.dll'),
-    );
-    final platform = _RecordingNativePlayer();
-    final player = Player(platformPlayer: platform);
-    addTearDown(player.dispose);
+  final libmpvPath =
+      p.join(Directory.current.path, 'build', 'libmpv', 'libmpv-2.dll');
+  final skipReason = File(libmpvPath).existsSync()
+      ? null
+      : 'build/libmpv/libmpv-2.dll not built locally';
 
-    const track = SubtitleTrack(
-      '5',
-      'Chinese (PGSSUB)',
-      'chi',
-      codec: 'hdmv_pgs_subtitle',
-    );
+  test(
+    'muxed bitmap subtitle is selected after position restore',
+    skip: skipReason,
+    () async {
+      MediaKit.ensureInitialized(libmpv: libmpvPath);
+      final platform = _RecordingNativePlayer();
+      final player = Player(platformPlayer: platform);
+      addTearDown(player.dispose);
 
-    final ok = await player.activateMuxedSubtitle(track, reason: 'regression');
+      const track = SubtitleTrack(
+        '5',
+        'Chinese (PGSSUB)',
+        'chi',
+        codec: 'hdmv_pgs_subtitle',
+      );
 
-    expect(ok, isTrue);
-    final relevant = platform.calls
-        .where((call) =>
-            call.startsWith('set:time-pos=') || call == 'command:set sid 5')
-        .toList();
-    expect(relevant, ['set:time-pos=10.001000', 'command:set sid 5']);
-  });
+      final ok = await player.activateMuxedSubtitle(track, reason: 'regression');
 
-  test('turning subtitles off resets media_kit subtitle state', () async {
-    MediaKit.ensureInitialized(
-      libmpv: p.join(Directory.current.path, 'build', 'libmpv', 'libmpv-2.dll'),
-    );
-    final platform = _RecordingNativePlayer();
-    final player = Player(platformPlayer: platform);
-    addTearDown(player.dispose);
+      expect(ok, isTrue);
+      final relevant = platform.calls
+          .where((call) =>
+              call.startsWith('set:time-pos=') || call == 'command:set sid 5')
+          .toList();
+      expect(relevant, ['set:time-pos=10.001000', 'command:set sid 5']);
+    },
+  );
 
-    await player.activateSubtitleTrack(SubtitleTrack.no(), reason: 'regression');
+  test(
+    'turning subtitles off resets media_kit subtitle state',
+    skip: skipReason,
+    () async {
+      MediaKit.ensureInitialized(libmpv: libmpvPath);
+      final platform = _RecordingNativePlayer();
+      final player = Player(platformPlayer: platform);
+      addTearDown(player.dispose);
 
-    expect(platform.calls, contains('setSubtitleTrack:no'));
-    expect(platform.calls.where((call) => call == 'command:set sid no'), hasLength(1));
-  });
+      await player.activateSubtitleTrack(SubtitleTrack.no(), reason: 'regression');
+
+      expect(platform.calls, contains('setSubtitleTrack:no'));
+      expect(platform.calls.where((call) => call == 'command:set sid no'), hasLength(1));
+    },
+  );
 }

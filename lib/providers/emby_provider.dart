@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../core/player/series_watch_anchor.dart';
 import '../models/emby/emby_library.dart';
 import '../models/emby/emby_media_item.dart';
 import '../models/emby/emby_person.dart';
@@ -67,7 +68,15 @@ final embyNextUpForSeriesProvider = FutureProvider.family<EmbyMediaItem?, String
   return ref.watch(embyServiceProvider).getNextUpForSeries(seriesId);
 });
 
-final embySearchProvider = FutureProvider.family<List<EmbySearchHint>, String>((ref, q) {
+/// Combined remote watch state (most recently played episode + NextUp) for
+/// reliable series episode auto-locating even after finishing the latest episode.
+final embySeriesWatchStateProvider =
+    FutureProvider.family<SeriesRemoteWatchState, String>((ref, seriesId) {
+  return ref.watch(embyServiceProvider).getSeriesWatchState(seriesId);
+});
+
+final embySearchProvider =
+    FutureProvider.autoDispose.family<List<EmbySearchHint>, String>((ref, q) {
   if (q.trim().isEmpty) return Future.value([]);
   return ref.watch(embyServiceProvider).searchHints(q.trim());
 });
@@ -78,4 +87,19 @@ final embyItemPeopleProvider = FutureProvider.family<List<EmbyPerson>, String>((
 
 final embySimilarItemsProvider = FutureProvider.family<List<EmbyMediaItem>, String>((ref, itemId) {
   return ref.watch(embyServiceProvider).getSimilarItems(itemId);
+});
+
+final embyPersonDetailProvider =
+    FutureProvider.autoDispose.family<EmbyMediaItem, String>((ref, personId) {
+  return ref.watch(embyServiceProvider).getPersonDetail(personId);
+});
+
+final embyPersonItemsProvider =
+    FutureProvider.autoDispose.family<List<EmbyMediaItem>, String>((ref, personId) {
+  return ref.watch(embyServiceProvider).getPersonItems(personId);
+});
+
+final embyBoxSetItemsProvider =
+    FutureProvider.autoDispose.family<List<EmbyMediaItem>, String>((ref, boxSetId) {
+  return ref.watch(embyServiceProvider).getBoxSetItems(boxSetId);
 });

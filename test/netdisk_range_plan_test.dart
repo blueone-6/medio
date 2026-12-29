@@ -45,6 +45,25 @@ void main() {
       expect(resolveRangeRequest('garbage', 500).start, 0);
       expect(resolveRangeRequest('garbage', 500).end, 499);
     });
+
+    test('end beyond total is clamped to total - 1', () {
+      final r = resolveRangeRequest('bytes=100-9999', 500);
+      expect(r.start, 100);
+      expect(r.end, 499);
+      expect(r.length(500), 400);
+    });
+
+    test('inverted range falls back to whole file', () {
+      final r = resolveRangeRequest('bytes=400-100', 500);
+      expect(r.start, 0);
+      expect(r.end, 499);
+    });
+
+    test('zero suffix range falls back to whole file', () {
+      final r = resolveRangeRequest('bytes=-0', 500);
+      expect(r.start, 0);
+      expect(r.end, 499);
+    });
   });
 
   group('blockIndicesFor', () {

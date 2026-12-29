@@ -126,6 +126,69 @@ void main() {
         ),
         isFalse,
       );
+      // ...unless it was explicitly superseded by a seek jump, in which case
+      // it must never wake back up on a subsequent backward seek.
+      expect(
+        isStaleReader(
+          id: 1,
+          positionBytes: 14 * 1000 * 1000 * 1000 + 1024,
+          alive: const Duration(seconds: 30),
+          newestId: 5,
+          newestPositionBytes: 14 * 1000 * 1000 * 1000,
+          newestAlive: const Duration(milliseconds: 100),
+          minDistanceBytes: minDistance,
+          minAlive: minAlive,
+          wasStale: true,
+          superseded: true,
+        ),
+        isTrue,
+      );
+    });
+
+    test('shouldSupersedeRelayOnJump supersedes far open-ended relays but spares tail probes',
+        () {
+      const jump = 16 * 1024 * 1024;
+      expect(
+        shouldSupersedeRelayOnJump(
+          olderId: 1,
+          olderServedPos: 4 * 1024 * 1024,
+          olderIsBounded: false,
+          newerId: 4,
+          newStartBytes: 500 * 1024 * 1024,
+          newerIsBounded: false,
+          newerIsTailProbe: false,
+          minJumpBytes: jump,
+        ),
+        isTrue,
+      );
+      // Tail probe (MP4 moov / MKV Cues) must not supersede the header relay.
+      expect(
+        shouldSupersedeRelayOnJump(
+          olderId: 1,
+          olderServedPos: 4 * 1024 * 1024,
+          olderIsBounded: false,
+          newerId: 2,
+          newStartBytes: 2 * 1024 * 1024 * 1024,
+          newerIsBounded: false,
+          newerIsTailProbe: true,
+          minJumpBytes: jump,
+        ),
+        isFalse,
+      );
+      // Bounded range probes never supersede open-ended playback.
+      expect(
+        shouldSupersedeRelayOnJump(
+          olderId: 1,
+          olderServedPos: 4 * 1024 * 1024,
+          olderIsBounded: false,
+          newerId: 2,
+          newStartBytes: 500 * 1024 * 1024,
+          newerIsBounded: true,
+          newerIsTailProbe: false,
+          minJumpBytes: jump,
+        ),
+        isFalse,
+      );
     });
   });
 

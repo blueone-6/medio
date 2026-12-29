@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
@@ -119,48 +117,52 @@ class _TvFocusListTileState extends State<TvFocusListTile> {
       child: Builder(
         builder: (context) {
           final focused = Focus.of(context).hasFocus;
-          return AnimatedContainer(
-            duration: AppMotion.fast,
-            curve: AppMotion.emphasized,
-            decoration: BoxDecoration(
-              color: cs.surfaceContainerHighest.withValues(alpha: 0.35),
-              borderRadius: BorderRadius.circular(TvHomeLayout.cardRadius),
-              border: Border.all(
-                color: focused ? cs.primary : Colors.transparent,
-                width: TvHomeLayout.focusBorderWidth,
+          return GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: widget.onActivate,
+            child: AnimatedContainer(
+              duration: AppMotion.fast,
+              curve: AppMotion.emphasized,
+              decoration: BoxDecoration(
+                color: cs.surfaceContainerHighest.withValues(alpha: 0.35),
+                borderRadius: BorderRadius.circular(TvHomeLayout.cardRadius),
+                border: Border.all(
+                  color: focused ? cs.primary : Colors.transparent,
+                  width: TvHomeLayout.focusBorderWidth,
+                ),
               ),
-            ),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-              child: Row(
-                children: [
-                  if (widget.icon != null) ...[
-                    Icon(widget.icon, size: 24, color: cs.onSurfaceVariant),
-                    const SizedBox(width: 16),
-                  ],
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(widget.title, style: textTheme.titleMedium),
-                        if (widget.subtitle != null) ...[
-                          const SizedBox(height: 4),
-                          Text(
-                            widget.subtitle!,
-                            style: textTheme.bodyMedium?.copyWith(
-                              color: cs.onSurfaceVariant,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+                child: Row(
+                  children: [
+                    if (widget.icon != null) ...[
+                      Icon(widget.icon, size: 24, color: cs.onSurfaceVariant),
+                      const SizedBox(width: 16),
+                    ],
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(widget.title, style: textTheme.titleMedium),
+                          if (widget.subtitle != null) ...[
+                            const SizedBox(height: 4),
+                            Text(
+                              widget.subtitle!,
+                              style: textTheme.bodyMedium?.copyWith(
+                                color: cs.onSurfaceVariant,
+                              ),
                             ),
-                          ),
+                          ],
                         ],
-                      ],
+                      ),
                     ),
-                  ),
-                  if (widget.trailing != null) ...[
-                    const SizedBox(width: 8),
-                    widget.trailing!,
-                  ] else
-                    Icon(Icons.chevron_right, color: cs.onSurfaceVariant),
-                ],
+                    if (widget.trailing != null) ...[
+                      const SizedBox(width: 8),
+                      widget.trailing!,
+                    ] else
+                      Icon(Icons.chevron_right, color: cs.onSurfaceVariant),
+                  ],
+                ),
               ),
             ),
           );
@@ -241,6 +243,7 @@ class TvFocusIconButton extends StatelessWidget {
       opacity: enabled ? 1 : 0.38,
       child: TvFocusRing(
         autofocus: autofocus,
+        canRequestFocus: enabled,
         onActivate: enabled ? onActivate : null,
         onFocusChange: onFocusChange,
         borderRadius: borderRadius,
@@ -294,7 +297,7 @@ class _TvDetailPlayButtonState extends State<TvDetailPlayButton> {
       scaleFocused: false,
       showBorder: false,
       child: AnimatedContainer(
-        duration: AppMotion.fast,
+        duration: AppMotion.effectiveDuration(context, AppMotion.fast),
         curve: AppMotion.emphasized,
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
         decoration: BoxDecoration(
@@ -552,7 +555,7 @@ class _TvFocusSliderState extends State<TvFocusSlider> {
         builder: (context) {
           final focused = Focus.of(context).hasFocus;
           return AnimatedContainer(
-            duration: const Duration(milliseconds: 150),
+            duration: AppMotion.effectiveDuration(context, AppMotion.fast),
             padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
               color: cs.surfaceContainerHighest.withValues(alpha: 0.35),
@@ -588,17 +591,19 @@ class _TvFocusSliderState extends State<TvFocusSlider> {
                   ],
                 ),
                 const SizedBox(height: 8),
-                Slider(
-                  value: _value,
-                  min: widget.min,
-                  max: widget.max,
-                  divisions: widget.divisions,
-                  label: widget.valueLabel,
-                  onChanged: (v) {
-                    setState(() => _value = v);
-                    widget.onChanged(v);
-                  },
-                  onChangeEnd: widget.onChangeEnd,
+                ExcludeFocus(
+                  child: Slider(
+                    value: _value,
+                    min: widget.min,
+                    max: widget.max,
+                    divisions: widget.divisions,
+                    label: widget.valueLabel,
+                    onChanged: (v) {
+                      setState(() => _value = v);
+                      widget.onChanged(v);
+                    },
+                    onChangeEnd: widget.onChangeEnd,
+                  ),
                 ),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -655,84 +660,72 @@ class TvKeyboardHandler extends StatefulWidget {
 }
 
 class _TvKeyboardHandlerState extends State<TvKeyboardHandler> {
-  Timer? _repeatTimer;
-  LogicalKeyboardKey? _repeatKey;
-
-  @override
-  void dispose() {
-    _stopRepeat();
-    super.dispose();
+  static Axis? _axisForKey(LogicalKeyboardKey key) {
+    if (key == LogicalKeyboardKey.arrowUp ||
+        key == LogicalKeyboardKey.arrowDown) {
+      return Axis.vertical;
+    }
+    if (key == LogicalKeyboardKey.arrowLeft ||
+        key == LogicalKeyboardKey.arrowRight) {
+      return Axis.horizontal;
+    }
+    return null;
   }
 
-  void _stopRepeat() {
-    _repeatTimer?.cancel();
-    _repeatTimer = null;
-    _repeatKey = null;
-  }
-
-  void _scroll(LogicalKeyboardKey key, {bool animate = true}) {
+  bool _scroll(LogicalKeyboardKey key) {
+    final desiredAxis = _axisForKey(key);
+    if (desiredAxis == null) return false;
     final focused = FocusManager.instance.primaryFocus?.context;
-    if (focused == null) return;
+    if (focused == null) return false;
 
     ScrollableState? scrollable;
     focused.visitAncestorElements((element) {
-      final state = element.findAncestorStateOfType<ScrollableState>();
-      if (state != null) {
-        scrollable = state;
-        return false;
+      if (element is StatefulElement && element.state is ScrollableState) {
+        final candidate = element.state as ScrollableState;
+        if (candidate.position.axis == desiredAxis) {
+          scrollable = candidate;
+          return false;
+        }
       }
       return true;
     });
 
     final position = scrollable?.position;
-    if (position == null) return;
+    if (position == null || position.maxScrollExtent <= position.minScrollExtent) {
+      return false;
+    }
 
-    final axis = position.axis;
     double delta = widget.repeatScrollStep;
     if (key == LogicalKeyboardKey.arrowUp ||
         key == LogicalKeyboardKey.arrowLeft) {
       delta = -delta;
     }
 
-    final target = (axis == Axis.vertical
-            ? position.pixels + delta
-            : position.pixels + delta)
+    final target = (position.pixels + delta)
         .clamp(position.minScrollExtent, position.maxScrollExtent);
+    if ((target - position.pixels).abs() < 0.5) return false;
 
-    if (animate) {
+    if (AppMotion.animationsEnabled(context)) {
       position.animateTo(
         target,
-        duration: const Duration(milliseconds: 120),
+        duration: AppMotion.effectiveDuration(
+          context,
+          const Duration(milliseconds: 120),
+        ),
         curve: Curves.easeOut,
       );
     } else {
       position.jumpTo(target);
     }
-  }
-
-  void _startRepeat(LogicalKeyboardKey key) {
-    if (_repeatKey == key) return;
-    _stopRepeat();
-    _repeatKey = key;
-    _scroll(key);
-    _repeatTimer = Timer.periodic(widget.repeatInterval, (_) {
-      if (!mounted) return;
-      _scroll(key, animate: false);
-    });
+    return true;
   }
 
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
-    if (event is KeyRepeatEvent) {
-      if (TvRemoteArrowKeys.isArrow(event.logicalKey)) {
-        _startRepeat(event.logicalKey);
-        return KeyEventResult.handled;
-      }
-    }
-    if (event is KeyUpEvent) {
-      if (event.logicalKey == _repeatKey) {
-        _stopRepeat();
-      }
-      return KeyEventResult.ignored;
+    if (event is KeyRepeatEvent &&
+        TvRemoteArrowKeys.isArrow(event.logicalKey)) {
+      return _scroll(event.logicalKey)
+          ? KeyEventResult.handled
+          : KeyEventResult.ignored;
     }
     return KeyEventResult.ignored;
   }

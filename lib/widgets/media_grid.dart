@@ -46,9 +46,9 @@ MediaGridMetrics resolveMediaGridMetrics(
   bool pcRecommendStyle = false,
   double? maxContentWidth,
   double? horizontalPadding,
+  double spacing = HomeLayout.gridGap,
 }) {
   final horizontalPad = horizontalPadding ?? horizontalPaddingOf(context);
-  const gridSpacing = HomeLayout.gridGap;
   final contentW = maxContentWidth == null
       ? availableWidth
       : availableWidth.clamp(0.0, maxContentWidth);
@@ -57,18 +57,23 @@ MediaGridMetrics resolveMediaGridMetrics(
       mediaGridCrossAxisCountForWidth(
         gridW,
         minTileWidth: posterMinTileWidthOf(context),
-        spacing: gridSpacing,
+        spacing: spacing,
       );
-  final tileW = count > 0 ? (gridW - gridSpacing * (count - 1)) / count : gridW;
+  final tileW = count > 0 ? (gridW - spacing * (count - 1)) / count : gridW;
+  final textScaler = MediaQuery.textScalerOf(context);
   final tileH = homeRecommendStyle
-      ? HomeLayout.recommendGridCellHeight(tileW, pcStyle: pcRecommendStyle)
+      ? HomeLayout.recommendGridCellHeight(
+          tileW,
+          pcStyle: pcRecommendStyle,
+          textScaler: textScaler,
+        )
       : mediaCardGridCellHeight(context, tileW);
   return MediaGridMetrics(
     columns: count,
     tileWidth: tileW,
     tileHeight: tileH,
     contentWidth: contentW,
-    spacing: gridSpacing,
+    spacing: spacing,
     horizontalPadding: horizontalPad,
   );
 }
@@ -85,6 +90,7 @@ class MediaGrid extends StatelessWidget {
     this.maxContentWidth,
     this.horizontalPadding,
     this.centerSingleRow = false,
+    this.spacing = HomeLayout.gridGap,
   });
 
   final int itemCount;
@@ -95,6 +101,9 @@ class MediaGrid extends StatelessWidget {
   final double paddingTop;
   final double? maxContentWidth;
   final double? horizontalPadding;
+
+  /// 网格间距；手机影视页用 10dp 提高密度，其余页面保持 18dp。
+  final double spacing;
 
   /// When the items fit in a single row, center that row instead of hugging
   /// the left edge. Avoids a lone card floating in a wide empty canvas
@@ -113,11 +122,15 @@ class MediaGrid extends StatelessWidget {
           pcRecommendStyle: pcRecommendStyle,
           maxContentWidth: maxContentWidth,
           horizontalPadding: horizontalPadding,
+          spacing: spacing,
         );
         final count = metrics.columns;
         final tileW = metrics.tileWidth;
         final tileH = metrics.tileHeight;
-        const gridSpacing = HomeLayout.gridGap;
+        if (count <= 0 || tileW <= 0 || tileH <= 0) {
+          return const SizedBox.shrink();
+        }
+        final gridSpacing = spacing;
         final horizontalPad = metrics.horizontalPadding;
         final contentW = metrics.contentWidth;
         final grid = GridView.builder(
@@ -140,7 +153,7 @@ class MediaGrid extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 for (var i = 0; i < itemCount; i++) ...[
-                  if (i > 0) const SizedBox(width: gridSpacing),
+                  if (i > 0) SizedBox(width: gridSpacing),
                   SizedBox(
                     width: tileW,
                     height: tileH,
@@ -172,6 +185,7 @@ class MediaGridSkeleton extends StatelessWidget {
     this.maxContentWidth,
     this.horizontalPadding,
     this.crossAxisCount,
+    this.spacing = HomeLayout.gridGap,
   });
 
   final int placeholderCount;
@@ -181,6 +195,7 @@ class MediaGridSkeleton extends StatelessWidget {
   final double? maxContentWidth;
   final double? horizontalPadding;
   final int? crossAxisCount;
+  final double spacing;
 
   @override
   Widget build(BuildContext context) {
@@ -194,11 +209,15 @@ class MediaGridSkeleton extends StatelessWidget {
           pcRecommendStyle: pcRecommendStyle,
           maxContentWidth: maxContentWidth,
           horizontalPadding: horizontalPadding,
+          spacing: spacing,
         );
         final count = metrics.columns;
         final tileW = metrics.tileWidth;
         final tileH = metrics.tileHeight;
-        const gridSpacing = HomeLayout.gridGap;
+        if (count <= 0 || tileW <= 0 || tileH <= 0) {
+          return const SizedBox.shrink();
+        }
+        final gridSpacing = spacing;
         final horizontalPad = metrics.horizontalPadding;
         final contentW = metrics.contentWidth;
         // Skeleton grids often sit inside CustomScrollView / Column — must not
@@ -215,8 +234,8 @@ class MediaGridSkeleton extends StatelessWidget {
           ),
           itemCount: placeholderCount,
           itemBuilder: (_, __) => PosterSkeleton(
-            showTitle: !(homeRecommendStyle && pcRecommendStyle),
-            homeRecommendCaption: homeRecommendStyle && !pcRecommendStyle,
+            showTitle: true,
+            homeRecommendCaption: homeRecommendStyle,
           ),
         );
         if (maxContentWidth == null) return grid;

@@ -1,6 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../core/logging/app_log.dart';
+import '../core/layout/platform_layout.dart';
+import '../core/theme/app_colors.dart';
+import '../core/theme/app_radius.dart';
 import '../core/theme/app_spacing.dart';
 import '../utils/user_facing_error.dart';
 
@@ -24,7 +28,7 @@ class ErrorView extends StatefulWidget {
     Key? key,
     required Object error,
     required HomeLoadSection section,
-    required VoidCallback onRetry,
+    VoidCallback? onRetry,
     VoidCallback? onOpenSettings,
     bool compact = false,
     bool aligned = false,
@@ -93,7 +97,7 @@ class _ErrorViewState extends State<ErrorView> {
   String? get _technicalDetail {
     final error = widget.error;
     if (error == null) return null;
-    final raw = error.toString().trim();
+    final raw = AppLog.redactText(error.toString().trim());
     if (raw.isEmpty || raw == _userMessage) return null;
     return raw;
   }
@@ -109,7 +113,8 @@ class _ErrorViewState extends State<ErrorView> {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final iconSize = widget.compact ? 32.0 : 48.0;
+    final danger = context.appColors.danger;
+    final iconSize = widget.compact ? 28.0 : 38.0;
     final technical = _technicalDetail;
     final hint = _resolvedHint;
     final titleStyle = widget.compact
@@ -122,118 +127,157 @@ class _ErrorViewState extends State<ErrorView> {
     final wrapAlign =
         widget.aligned ? WrapAlignment.center : WrapAlignment.start;
 
-    final body = Padding(
-      padding: EdgeInsets.symmetric(
-        vertical: widget.compact ? AppSpacing.md : AppSpacing.xl,
-        horizontal: widget.aligned ? (widget.compact ? AppSpacing.md : AppSpacing.xl) : 0,
-      ),
-      child: Semantics(
-        liveRegion: true,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: crossAlign,
-          children: [
-            Icon(Icons.error_outline, size: iconSize, color: cs.error),
-            SizedBox(height: widget.compact ? AppSpacing.sm : AppSpacing.md),
-            if (widget.title != null) ...[
-              SelectableText(
-                widget.title!,
-                textAlign: textAlign,
-                style: titleStyle?.copyWith(color: cs.onSurface),
+    final isTv = context.isTvUi;
+    Widget displayText(String text, {TextStyle? style}) => isTv
+        ? Text(text, textAlign: textAlign, style: style)
+        : SelectableText(text, textAlign: textAlign, style: style);
+
+    final body = ConstrainedBox(
+      constraints: BoxConstraints(maxWidth: widget.compact ? 420 : 440),
+      child: Padding(
+        padding: EdgeInsets.symmetric(
+          vertical: widget.compact ? AppSpacing.md : AppSpacing.xl,
+          horizontal: widget.aligned
+              ? (widget.compact ? AppSpacing.md : AppSpacing.xl)
+              : 0,
+        ),
+        child: Semantics(
+          liveRegion: true,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: crossAlign,
+            children: [
+              if (widget.compact)
+                Icon(Icons.error_outline_rounded, size: iconSize, color: danger)
+              else
+                Container(
+                  width: 64,
+                  height: 64,
+                  decoration: BoxDecoration(
+                    color: danger.withValues(alpha: 0.12),
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(
+                    Icons.error_outline_rounded,
+                    size: iconSize,
+                    color: danger,
+                  ),
+                ),
+              SizedBox(height: widget.compact ? AppSpacing.sm : AppSpacing.lg),
+              if (widget.title != null) ...[
+                displayText(
+                  widget.title!,
+                  style: titleStyle?.copyWith(
+                    color: cs.onSurface,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                SizedBox(height: widget.compact ? AppSpacing.xs : AppSpacing.sm),
+              ],
+              displayText(
+                _userMessage,
+                style: widget.compact
+                    ? Theme.of(context).textTheme.bodyMedium
+                    : Theme.of(context).textTheme.bodyLarge,
               ),
-              SizedBox(height: widget.compact ? AppSpacing.xs : AppSpacing.sm),
-            ],
-            SelectableText(
-              _userMessage,
-              textAlign: textAlign,
-              style: widget.compact
-                  ? Theme.of(context).textTheme.bodyMedium
-                  : Theme.of(context).textTheme.bodyLarge,
-            ),
-            if (hint != null) ...[
-              SizedBox(height: widget.compact ? AppSpacing.xs : AppSpacing.sm),
-              SelectableText(
-                hint,
-                textAlign: textAlign,
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: cs.onSurfaceVariant,
-                    ),
-              ),
-            ],
-            if (technical != null) ...[
-              SizedBox(height: widget.compact ? AppSpacing.xs : AppSpacing.sm),
-              TextButton(
-                onPressed: () => setState(() => _showTechnical = !_showTechnical),
-                child: Text(_showTechnical ? '隐藏详情' : '查看详情'),
-              ),
-              if (_showTechnical) ...[
-                const SizedBox(height: AppSpacing.xs),
-                SelectableText(
-                  technical,
-                  textAlign: textAlign,
+              if (hint != null) ...[
+                SizedBox(height: widget.compact ? AppSpacing.xs : AppSpacing.sm),
+                displayText(
+                  hint,
                   style: Theme.of(context).textTheme.bodySmall?.copyWith(
                         color: cs.onSurfaceVariant,
-                        fontFamily: 'monospace',
+                        height: 1.45,
                       ),
                 ),
+              ],
+              if (technical != null) ...[
+                SizedBox(height: widget.compact ? AppSpacing.xs : AppSpacing.sm),
                 TextButton(
-                  onPressed: () {
-                    Clipboard.setData(ClipboardData(text: technical));
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('已复制错误详情')),
-                    );
-                  },
-                  child: const Text('复制详情'),
+                  onPressed: () =>
+                      setState(() => _showTechnical = !_showTechnical),
+                  child: Text(_showTechnical ? '隐藏详情' : '查看详情'),
+                ),
+                if (_showTechnical) ...[
+                  const SizedBox(height: AppSpacing.xs),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(AppSpacing.md),
+                    decoration: BoxDecoration(
+                      color: cs.surfaceContainerLow,
+                      borderRadius: AppRadius.smR,
+                      border: Border.all(
+                        color: cs.outlineVariant.withValues(alpha: 0.45),
+                      ),
+                    ),
+                    child: displayText(
+                      technical,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: cs.onSurfaceVariant,
+                            fontFamily: 'monospace',
+                          ),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () {
+                      Clipboard.setData(ClipboardData(text: technical));
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('已复制错误详情')),
+                      );
+                    },
+                    child: const Text('复制详情'),
+                  ),
+                ],
+              ],
+              if (widget.onRetry != null ||
+                  (widget.secondaryActionLabel != null &&
+                      widget.onSecondaryAction != null)) ...[
+                SizedBox(height: widget.compact ? AppSpacing.sm : AppSpacing.lg),
+                Wrap(
+                  alignment: wrapAlign,
+                  spacing: AppSpacing.sm,
+                  runSpacing: AppSpacing.xs,
+                  children: [
+                    if (widget.onRetry != null)
+                      widget.compact
+                          ? TextButton.icon(
+                              onPressed: _retryPending ? null : _handleRetry,
+                              icon: _retryPending
+                                  ? SizedBox(
+                                      width: 18,
+                                      height: 18,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: cs.primary,
+                                      ),
+                                    )
+                                  : const Icon(Icons.refresh_rounded, size: 18),
+                              label: Text(_retryPending ? '重试中…' : '重试'),
+                            )
+                          : FilledButton.icon(
+                              onPressed: _retryPending ? null : _handleRetry,
+                              icon: _retryPending
+                                  ? SizedBox(
+                                      width: 20,
+                                      height: 20,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: cs.onPrimary,
+                                      ),
+                                    )
+                                  : const Icon(Icons.refresh_rounded),
+                              label: Text(_retryPending ? '重试中…' : '重试'),
+                            ),
+                    if (widget.secondaryActionLabel != null &&
+                        widget.onSecondaryAction != null)
+                      TextButton(
+                        onPressed: widget.onSecondaryAction,
+                        child: Text(widget.secondaryActionLabel!),
+                      ),
+                  ],
                 ),
               ],
             ],
-            if (widget.onRetry != null ||
-                (widget.secondaryActionLabel != null && widget.onSecondaryAction != null)) ...[
-              SizedBox(height: widget.compact ? AppSpacing.sm : AppSpacing.lg),
-              Wrap(
-                alignment: wrapAlign,
-                spacing: AppSpacing.sm,
-                runSpacing: AppSpacing.xs,
-                children: [
-                  if (widget.onRetry != null)
-                    widget.compact
-                        ? TextButton.icon(
-                            onPressed: _retryPending ? null : _handleRetry,
-                            icon: _retryPending
-                                ? SizedBox(
-                                    width: 18,
-                                    height: 18,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                      color: cs.primary,
-                                    ),
-                                  )
-                                : const Icon(Icons.refresh, size: 18),
-                            label: Text(_retryPending ? '重试中…' : '重试'),
-                          )
-                        : FilledButton.icon(
-                            onPressed: _retryPending ? null : _handleRetry,
-                            icon: _retryPending
-                                ? SizedBox(
-                                    width: 20,
-                                    height: 20,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                      color: cs.onPrimary,
-                                    ),
-                                  )
-                                : const Icon(Icons.refresh),
-                            label: Text(_retryPending ? '重试中…' : '重试'),
-                          ),
-                  if (widget.secondaryActionLabel != null && widget.onSecondaryAction != null)
-                    TextButton(
-                      onPressed: widget.onSecondaryAction,
-                      child: Text(widget.secondaryActionLabel!),
-                    ),
-                ],
-              ),
-            ],
-          ],
+          ),
         ),
       ),
     );

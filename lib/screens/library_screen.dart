@@ -40,6 +40,8 @@ class LibraryBrowseBody extends ConsumerWidget {
     this.sortOrder,
     this.allItems,
     this.onBrowseIntoFolder,
+    this.onItemFocused,
+    this.tv = false,
     this.refreshToken = 0,
   });
 
@@ -62,6 +64,12 @@ class LibraryBrowseBody extends ConsumerWidget {
   /// 为 null 时文件夹点击走全屏路由；非 null 时由宿主内嵌浏览（如首页右栏）。
   final void Function(EmbyMediaItem folder)? onBrowseIntoFolder;
 
+  /// TV 浏览焦点变更回调（驱动动态剧照氛围）。
+  final ValueChanged<EmbyMediaItem>? onItemFocused;
+
+  /// 是否按 TV 大屏网格渲染。
+  final bool tv;
+
   /// 宿主下拉刷新时自增；透传给分页网格。
   final int refreshToken;
 
@@ -75,6 +83,8 @@ class LibraryBrowseBody extends ConsumerWidget {
       sortOrder: sortOrder,
       allItems: allItems,
       onBrowseIntoFolder: onBrowseIntoFolder,
+      onItemFocused: onItemFocused,
+      tv: tv,
       refreshToken: refreshToken,
     );
   }
@@ -98,9 +108,12 @@ class LibraryScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     return Scaffold(
       appBar: AppBar(title: Text(title ?? '媒体库')),
-      body: LibraryBrowseBody(
-        parentId: parentId,
-        includeItemTypes: includeItemTypes,
+      body: SafeArea(
+        top: false,
+        child: LibraryBrowseBody(
+          parentId: parentId,
+          includeItemTypes: includeItemTypes,
+        ),
       ),
     );
   }

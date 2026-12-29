@@ -3,6 +3,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../core/layout/platform_layout.dart';
+import '../core/player/danmaku/danmaku_models.dart';
+import '../integrations/mp_facade.dart';
 import '../providers/emby_provider.dart';
 import '../providers/home_hub_section_provider.dart';
 import '../providers/home_recommendation_provider.dart';
@@ -37,15 +39,40 @@ class SettingsScreen extends ConsumerWidget {
     return TvScreenShell(
       title: '设置',
       body: ListView(
+        padding: const EdgeInsets.all(6),
         children: [
           TvFocusListTile(
             autofocus: true,
             traversalOrder: 1,
             icon: Icons.dns_outlined,
             title: '服务器配置',
-            subtitle: 'Emby',
+            subtitle: MpFacade.instance.appSubtitle,
             onActivate: () => context.push('/settings/servers'),
           ),
+          if (MpFacade.instance.buildTvFamilySwitchSettingsTile(
+                context,
+                settings,
+                traversalOrder: 1.2,
+              )
+              case final tvSwitchTile?)
+            tvSwitchTile,
+          if (MpFacade.instance.buildTvFamilyMembersSettingsTile(
+                context,
+                settings,
+                traversalOrder: 1.35,
+              )
+              case final tvMembersTile?)
+            tvMembersTile,
+          if (MpFacade.instance.canAccessServerAdmin(settings) &&
+              MpFacade.instance.buildTvServerStatusSettingsTile(
+                context,
+                traversalOrder: 1.5,
+              ) !=
+                  null)
+            MpFacade.instance.buildTvServerStatusSettingsTile(
+              context,
+              traversalOrder: 1.5,
+            )!,
           _TvHomeRecentPlayLimitTile(settings: settings, ref: ref, order: 2),
           _TvRecentAddedWindowTile(settings: settings, ref: ref, order: 3),
           _TvSubtitleFontSizeTile(settings: settings, order: 4),
@@ -54,21 +81,51 @@ class SettingsScreen extends ConsumerWidget {
             type: context.deviceType,
             order: 4.5,
           ),
+          _TvSwitchTile(
+            traversalOrder: 4.6,
+            icon: Icons.skip_next_outlined,
+            title: '自动播放下一集',
+            subtitleOn: '播完后自动衔接下一集',
+            subtitleOff: '播完后停留在当前集',
+            initialValue: settings.autoPlayNext,
+            onSave: settings.setAutoPlayNext,
+          ),
+          _TvSwitchTile(
+            traversalOrder: 4.7,
+            icon: Icons.fast_forward_outlined,
+            title: '自动跳过片头',
+            subtitleOn: '自动跳过已识别片头',
+            subtitleOff: '仅显示跳过按钮',
+            initialValue: settings.autoSkipIntroDefault,
+            onSave: settings.setAutoSkipIntroDefault,
+          ),
+          _TvSwitchTile(
+            traversalOrder: 4.8,
+            icon: Icons.comment_outlined,
+            title: '默认开启弹幕',
+            subtitleOn: '播放时自动加载弹幕',
+            subtitleOff: '可在播放页随时开启',
+            initialValue: settings.danmakuConfig.enabled,
+            onSave: (v) => settings.setDanmakuConfig(
+              settings.danmakuConfig.copyWith(enabled: v),
+            ),
+          ),
+          _TvDanmakuServiceTile(settings: settings, order: 4.9),
           TvFocusListTile(
             traversalOrder: 5,
             icon: Icons.palette_outlined,
             title: '主题设置',
-            subtitle:
-                '${ref.watch(themeVariantProvider).label} · ${ref.watch(themeBrightnessProvider).label}',
+            subtitle: ref.watch(themeSettingsProvider).summaryLabel,
             onActivate: () => context.push('/settings/theme'),
           ),
-          TvFocusListTile(
-            traversalOrder: 6,
-            icon: Icons.bug_report_outlined,
-            title: '诊断',
-            subtitle: '日志路径 · 启动耗时 · API 调用',
-            onActivate: () => context.push('/diagnostics'),
-          ),
+          if (MpFacade.instance.canAccessServerAdmin(settings))
+            TvFocusListTile(
+              traversalOrder: 6,
+              icon: Icons.bug_report_outlined,
+              title: '诊断',
+              subtitle: '运行日志与性能诊断',
+              onActivate: () => context.push('/diagnostics'),
+            ),
           TvFocusListTile(
             traversalOrder: 7,
             icon: Icons.info_outline,
@@ -96,17 +153,52 @@ class SettingsScreen extends ConsumerWidget {
     WidgetRef ref,
     SettingsService settings,
   ) {
-    return ListView(
+    final list = ListView(
+      padding: EdgeInsets.only(
+        top: embedded ? AppSpacing.md : AppSpacing.xs,
+        bottom: AppSpacing.xxl,
+      ),
       children: [
+        if (embedded)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+              AppSpacing.lg,
+              AppSpacing.xs,
+              AppSpacing.lg,
+              AppSpacing.xs,
+            ),
+            child: Text(
+              '设置',
+              style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+            ),
+          ),
         SettingsListGroup(
           title: '连接',
           children: [
             SettingsListTile(
               icon: Icons.dns_outlined,
               title: '服务器配置',
-              subtitle: 'Emby',
+              subtitle: MpFacade.instance.appSubtitle,
               onTap: () => context.push('/settings/servers'),
             ),
+            if (MpFacade.instance.buildFamilySwitchSettingsTile(
+                  context,
+                  settings,
+                )
+                case final switchTile?)
+              switchTile,
+            if (MpFacade.instance.buildFamilyMembersSettingsTile(
+                  context,
+                  settings,
+                )
+                case final membersTile?)
+              membersTile,
+            if (MpFacade.instance.canAccessServerAdmin(settings) &&
+                MpFacade.instance.buildServerStatusSettingsTile(context) !=
+                    null)
+              MpFacade.instance.buildServerStatusSettingsTile(context)!,
           ],
         ),
         SettingsListGroup(
@@ -116,6 +208,33 @@ class SettingsScreen extends ConsumerWidget {
             _RecentAddedWindowTile(settings: settings, ref: ref),
             _SubtitleFontSizeTile(settings: settings),
             _NetdiskCacheTile(settings: settings, type: context.deviceType),
+            _SettingsSwitchTile(
+              icon: Icons.skip_next_outlined,
+              title: '自动播放下一集',
+              subtitleOn: '播完后自动衔接下一集',
+              subtitleOff: '播完后停留在当前集',
+              initialValue: settings.autoPlayNext,
+              onSave: settings.setAutoPlayNext,
+            ),
+            _SettingsSwitchTile(
+              icon: Icons.fast_forward_outlined,
+              title: '自动跳过片头',
+              subtitleOn: '自动跳过已识别片头',
+              subtitleOff: '仅显示跳过按钮',
+              initialValue: settings.autoSkipIntroDefault,
+              onSave: settings.setAutoSkipIntroDefault,
+            ),
+            _SettingsSwitchTile(
+              icon: Icons.comment_outlined,
+              title: '默认开启弹幕',
+              subtitleOn: '播放时自动加载弹幕',
+              subtitleOff: '可在播放页随时开启',
+              initialValue: settings.danmakuConfig.enabled,
+              onSave: (v) => settings.setDanmakuConfig(
+                settings.danmakuConfig.copyWith(enabled: v),
+              ),
+            ),
+            _DanmakuServiceTile(settings: settings),
             if (isWindowsPlatform) ...[
               _AudioPassthroughTile(settings: settings),
               _DolbyVisionLibplaceboTile(settings: settings),
@@ -128,8 +247,7 @@ class SettingsScreen extends ConsumerWidget {
             SettingsListTile(
               icon: Icons.palette_outlined,
               title: '主题设置',
-              subtitle:
-                  '${ref.watch(themeVariantProvider).label} · ${ref.watch(themeBrightnessProvider).label}',
+              subtitle: ref.watch(themeSettingsProvider).summaryLabel,
               onTap: () => context.push('/settings/theme'),
             ),
           ],
@@ -138,12 +256,13 @@ class SettingsScreen extends ConsumerWidget {
         SettingsListGroup(
           title: '其他',
           children: [
-            SettingsListTile(
-              icon: Icons.bug_report_outlined,
-              title: '诊断',
-              subtitle: '日志路径 · 启动耗时 · API 调用',
-              onTap: () => context.push('/diagnostics'),
-            ),
+            if (MpFacade.instance.canAccessServerAdmin(settings))
+              SettingsListTile(
+                icon: Icons.bug_report_outlined,
+                title: '诊断',
+                subtitle: '运行日志与性能诊断',
+                onTap: () => context.push('/diagnostics'),
+              ),
             SettingsListTile(
               icon: Icons.info_outline,
               title: '关于',
@@ -151,8 +270,21 @@ class SettingsScreen extends ConsumerWidget {
             ),
           ],
         ),
-        const SizedBox(height: AppSpacing.xl),
       ],
+    );
+    // 带 divisions 的滑杆默认画出密集刻度，远看像虚线；去掉刻度只留
+    // 圆点与两端数值，保持设置页的静态整洁。
+    return Align(
+      alignment: Alignment.topCenter,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 880),
+        child: SliderTheme(
+          data: SliderTheme.of(context).copyWith(
+            tickMarkShape: SliderTickMarkShape.noTickMark,
+          ),
+          child: list,
+        ),
+      ),
     );
   }
 }
@@ -196,14 +328,15 @@ class _TvHomeRecentPlayLimitTileState extends State<_TvHomeRecentPlayLimitTile> 
       max: max,
       divisions:
           SettingsService.homeRecentPlayLimitMax - SettingsService.homeRecentPlayLimitMin,
-      valueLabel: '最多 ${_limit.toInt()} 条（Emby 继续观看接口）',
+      valueLabel: '最多 ${_limit.toInt()} 条',
       onChanged: (v) => setState(() => _limit = v),
       onChangeEnd: (v) async {
         final n = v.round();
         await widget.settings.setHomeRecentPlayLimit(n);
+        if (!mounted) return;
         widget.ref.invalidate(embyResumeProvider);
         widget.ref.invalidate(homeHubSectionProvider('recent'));
-        if (mounted) setState(() => _limit = n.toDouble());
+        setState(() => _limit = n.toDouble());
       },
     );
   }
@@ -253,8 +386,9 @@ class _TvRecentAddedWindowTileState extends State<_TvRecentAddedWindowTile> {
       onChangeEnd: (v) async {
         final n = v.round();
         await widget.settings.setRecentAddedWindowDays(n);
+        if (!mounted) return;
         widget.ref.invalidate(homeRecommendationProvider);
-        if (mounted) setState(() => _days = n.toDouble());
+        setState(() => _days = n.toDouble());
       },
     );
   }
@@ -340,7 +474,7 @@ class _HomeRecentPlayLimitTileState extends State<_HomeRecentPlayLimitTile> {
                   children: [
                     Text('首页最近播放条数', style: Theme.of(context).textTheme.titleSmall),
                     Text(
-                      '最多 ${_limit.toInt()} 条（Emby 继续观看接口）',
+                      '最多显示 ${_limit.toInt()} 条',
                       style: Theme.of(context).textTheme.bodySmall?.copyWith(
                             color: Theme.of(context).colorScheme.onSurfaceVariant,
                           ),
@@ -362,9 +496,10 @@ class _HomeRecentPlayLimitTileState extends State<_HomeRecentPlayLimitTile> {
             onChangeEnd: (v) async {
               final n = v.round();
               await widget.settings.setHomeRecentPlayLimit(n);
+              if (!mounted) return;
               widget.ref.invalidate(embyResumeProvider);
               widget.ref.invalidate(homeHubSectionProvider('recent'));
-              if (mounted) setState(() => _limit = n.toDouble());
+              setState(() => _limit = n.toDouble());
             },
           ),
           Row(
@@ -447,8 +582,9 @@ class _RecentAddedWindowTileState extends State<_RecentAddedWindowTile> {
             onChangeEnd: (v) async {
               final n = v.round();
               await widget.settings.setRecentAddedWindowDays(n);
+              if (!mounted) return;
               widget.ref.invalidate(homeRecommendationProvider);
-              if (mounted) setState(() => _days = n.toDouble());
+              setState(() => _days = n.toDouble());
             },
           ),
           Row(
@@ -599,8 +735,8 @@ class _AudioPassthroughTileState extends State<_AudioPassthroughTile> {
                 ),
                 Text(
                   _enabled
-                      ? '已开启：源码送到功放，需把 HDMI 功放设为系统默认输出'
-                      : '关闭：在本机解码为 PCM（不支持 Atmos 对象声）',
+                      ? '源码直出至 HDMI 功放'
+                      : '由本机解码输出',
                   style: Theme.of(context).textTheme.bodySmall?.copyWith(
                         color: cs.onSurfaceVariant,
                       ),
@@ -665,13 +801,11 @@ class _DolbyVisionLibplaceboTileState
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  '杜比视界 P5 兼容渲染',
+                  '杜比视界色彩兼容',
                   style: Theme.of(context).textTheme.titleSmall,
                 ),
                 Text(
-                  _enabled
-                      ? '已开启：libplacebo 处理 DV 元数据并转 SDR（4K 下略吃 GPU）'
-                      : '已关闭：只剥离 DV 元数据，P5 仍会偏紫/偏绿',
+                  _enabled ? '校正部分杜比视界片源偏色' : '保持默认硬件渲染',
                   style: Theme.of(context).textTheme.bodySmall?.copyWith(
                         color: cs.onSurfaceVariant,
                       ),
@@ -813,6 +947,11 @@ class _TvNetdiskCacheTileState extends State<_TvNetdiskCacheTile> {
           icon: Icons.sd_storage_outlined,
           title: '网盘播放缓存',
           subtitle: _enabled ? '已开启 · 上限 ${_limit.toInt()} MB' : '已关闭（不写入磁盘）',
+          trailing: ExcludeFocus(
+            child: IgnorePointer(
+              child: Switch(value: _enabled, onChanged: (_) {}),
+            ),
+          ),
           onActivate: () async {
             setState(() => _enabled = !_enabled);
             await widget.settings.setNetdiskCacheEnabled(_enabled);
@@ -839,5 +978,304 @@ class _TvNetdiskCacheTileState extends State<_TvNetdiskCacheTile> {
           ),
       ],
     );
+  }
+}
+
+class _SettingsSwitchTile extends StatefulWidget {
+  const _SettingsSwitchTile({
+    required this.icon,
+    required this.title,
+    required this.subtitleOn,
+    required this.subtitleOff,
+    required this.initialValue,
+    required this.onSave,
+  });
+
+  final IconData icon;
+  final String title;
+  final String subtitleOn;
+  final String subtitleOff;
+  final bool initialValue;
+  final Future<void> Function(bool) onSave;
+
+  @override
+  State<_SettingsSwitchTile> createState() => _SettingsSwitchTileState();
+}
+
+class _SettingsSwitchTileState extends State<_SettingsSwitchTile> {
+  late bool _value;
+
+  @override
+  void initState() {
+    super.initState();
+    _value = widget.initialValue;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        AppSpacing.lg,
+        AppSpacing.md,
+        AppSpacing.lg,
+        AppSpacing.md,
+      ),
+      child: Row(
+        children: [
+          Icon(widget.icon, size: 22, color: cs.onSurfaceVariant),
+          const SizedBox(width: AppSpacing.md),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(widget.title, style: Theme.of(context).textTheme.titleSmall),
+                Text(
+                  _value ? widget.subtitleOn : widget.subtitleOff,
+                  style: Theme.of(context)
+                      .textTheme
+                      .bodySmall
+                      ?.copyWith(color: cs.onSurfaceVariant),
+                ),
+              ],
+            ),
+          ),
+          Switch(
+            value: _value,
+            onChanged: (v) async {
+              setState(() => _value = v);
+              await widget.onSave(v);
+            },
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _TvSwitchTile extends StatefulWidget {
+  const _TvSwitchTile({
+    required this.traversalOrder,
+    required this.icon,
+    required this.title,
+    required this.subtitleOn,
+    required this.subtitleOff,
+    required this.initialValue,
+    required this.onSave,
+  });
+
+  final double traversalOrder;
+  final IconData icon;
+  final String title;
+  final String subtitleOn;
+  final String subtitleOff;
+  final bool initialValue;
+  final Future<void> Function(bool) onSave;
+
+  @override
+  State<_TvSwitchTile> createState() => _TvSwitchTileState();
+}
+
+class _TvSwitchTileState extends State<_TvSwitchTile> {
+  late bool _value;
+
+  @override
+  void initState() {
+    super.initState();
+    _value = widget.initialValue;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return TvFocusListTile(
+      traversalOrder: widget.traversalOrder,
+      icon: widget.icon,
+      title: widget.title,
+      subtitle: _value ? widget.subtitleOn : widget.subtitleOff,
+      trailing: ExcludeFocus(
+        child: IgnorePointer(
+          child: Switch(value: _value, onChanged: (_) {}),
+        ),
+      ),
+      onActivate: () async {
+        setState(() => _value = !_value);
+        await widget.onSave(_value);
+      },
+    );
+  }
+}
+
+class _DanmakuServiceTile extends StatefulWidget {
+  const _DanmakuServiceTile({required this.settings});
+
+  final SettingsService settings;
+
+  @override
+  State<_DanmakuServiceTile> createState() => _DanmakuServiceTileState();
+}
+
+class _DanmakuServiceTileState extends State<_DanmakuServiceTile> {
+  String _summary() {
+    final base = widget.settings.danmakuApiBaseUrl;
+    final hasCreds =
+        (widget.settings.danmakuAppId?.trim().isNotEmpty ?? false) &&
+            (widget.settings.danmakuAppSecret?.trim().isNotEmpty ?? false);
+    final isCustom = base != defaultDanmakuApiBaseUrl;
+    if (isCustom) {
+      return hasCreds ? '自定义服务 · 已配置签名凭证' : base;
+    }
+    return hasCreds
+        ? '弹弹play 官方 · 已配置 AppId'
+        : '弹弹play 官方 · 可配置 AppId 或自建服务地址';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SettingsListTile(
+      icon: Icons.cloud_sync_outlined,
+      title: '弹幕服务（弹弹play）',
+      subtitle: _summary(),
+      onTap: () async {
+        await _showDanmakuServiceDialog(context, widget.settings);
+        if (mounted) setState(() {});
+      },
+    );
+  }
+}
+
+class _TvDanmakuServiceTile extends StatefulWidget {
+  const _TvDanmakuServiceTile({
+    required this.settings,
+    required this.order,
+  });
+
+  final SettingsService settings;
+  final double order;
+
+  @override
+  State<_TvDanmakuServiceTile> createState() => _TvDanmakuServiceTileState();
+}
+
+class _TvDanmakuServiceTileState extends State<_TvDanmakuServiceTile> {
+  @override
+  Widget build(BuildContext context) {
+    final base = widget.settings.danmakuApiBaseUrl;
+    final hasCreds =
+        (widget.settings.danmakuAppId?.trim().isNotEmpty ?? false) &&
+            (widget.settings.danmakuAppSecret?.trim().isNotEmpty ?? false);
+    final subtitle = base != defaultDanmakuApiBaseUrl
+        ? base
+        : (hasCreds ? '弹弹play 官方 · 已配置 AppId' : '弹弹play 官方 · 未配置凭证');
+    return TvFocusListTile(
+      traversalOrder: widget.order,
+      icon: Icons.cloud_sync_outlined,
+      title: '弹幕服务（弹弹play）',
+      subtitle: subtitle,
+      onActivate: () async {
+        await _showDanmakuServiceDialog(context, widget.settings);
+        if (mounted) setState(() {});
+      },
+    );
+  }
+}
+
+Future<void> _showDanmakuServiceDialog(
+  BuildContext context,
+  SettingsService settings,
+) async {
+  final urlCtrl = TextEditingController(text: settings.danmakuApiBaseUrl);
+  final appIdCtrl = TextEditingController(text: settings.danmakuAppId ?? '');
+  final secretCtrl =
+      TextEditingController(text: settings.danmakuAppSecret ?? '');
+  var obscureSecret = true;
+
+  try {
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('弹幕服务（弹弹play）'),
+          content: SizedBox(
+            width: 400,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    '支持弹弹play 开放 API v2 或兼容的自建弹幕代理服务。AppSecret 将加密存储。',
+                    style: Theme.of(ctx).textTheme.bodySmall,
+                  ),
+                  const SizedBox(height: 14),
+                  TextField(
+                    controller: urlCtrl,
+                    decoration: const InputDecoration(
+                      labelText: '接口地址',
+                      hintText: defaultDanmakuApiBaseUrl,
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: appIdCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'AppId（官方接口必填，自建代理可留空）',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: secretCtrl,
+                    obscureText: obscureSecret,
+                    decoration: InputDecoration(
+                      labelText: 'AppSecret（官方接口必填，自建代理可留空）',
+                      border: const OutlineInputBorder(),
+                      suffixIcon: IconButton(
+                        icon: Icon(
+                          obscureSecret
+                              ? Icons.visibility_outlined
+                              : Icons.visibility_off_outlined,
+                        ),
+                        onPressed: () => setDialogState(
+                          () => obscureSecret = !obscureSecret,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () {
+                urlCtrl.text = defaultDanmakuApiBaseUrl;
+                appIdCtrl.clear();
+                secretCtrl.clear();
+              },
+              child: const Text('恢复默认'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('保存'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (saved == true) {
+      await settings.setDanmakuApiBaseUrl(urlCtrl.text);
+      await settings.setDanmakuAppId(appIdCtrl.text);
+      await settings.setDanmakuAppSecret(secretCtrl.text);
+    }
+  } finally {
+    urlCtrl.dispose();
+    appIdCtrl.dispose();
+    secretCtrl.dispose();
   }
 }

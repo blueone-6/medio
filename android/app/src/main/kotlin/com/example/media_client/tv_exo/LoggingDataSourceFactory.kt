@@ -58,10 +58,11 @@ private class LoggingDataSource(
         val length = delegate.open(dataSpec)
         openedAtMs = SystemClock.elapsedRealtime()
         lastReadAtMs = openedAtMs
+        val safeUri = "${dataSpec.uri.scheme ?: ""}://${dataSpec.uri.host ?: ""}${dataSpec.uri.path ?: ""}"
         Log.i(
             TvExoPlayerBridge.TAG,
             "$label open pos=${dataSpec.position} length=${dataSpec.length} " +
-                "uri=${dataSpec.uri}",
+                "uri=$safeUri",
         )
         return length
     }

@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 
 import '../../logging/app_log.dart';
+import '../subtitle_style_config.dart';
+import 'exo_perf_event.dart';
 import 'video_fit_mode.dart';
 
 /// Playback state pushed from the native ExoPlayer bridge (Android phone).
@@ -63,6 +65,32 @@ class ExoPlayerBridgeState {
   }
 }
 
+/// Video decoder capability snapshot from the native bridge.
+///
+/// [supported] is false only when the native probe itself failed; callers must
+/// then fall back to the runtime `video_unsupported` event instead of assuming
+/// the device cannot decode anything.
+class ExoDecoderCapabilities {
+  const ExoDecoderCapabilities({
+    this.probed = true,
+    this.dolbyVision = false,
+    this.videoMimes = const [],
+  });
+
+  static const unknown = ExoDecoderCapabilities(probed: false);
+
+  final bool probed;
+  final bool dolbyVision;
+  final List<String> videoMimes;
+}
+
+/// Report that the prepared source has no decodable video track.
+class ExoVideoUnsupported {
+  const ExoVideoUnsupported({this.codec = ''});
+
+  final String codec;
+}
+
 /// App-lifetime listener on the shared native ExoPlayer event channel.
 ///
 /// The native player is a singleton, so the Dart subscription must outlive
@@ -82,6 +110,12 @@ class _ExoEventPump {
   final error = StreamController<String>.broadcast();
   final completed = StreamController<void>.broadcast();
   final ready = StreamController<ExoPlayerBridgeState>.broadcast();
+
+  /// Native `first_frame` / `seek_landed` latency events.
+  final perf = StreamController<ExoPerfEvent>.broadcast();
+
+  /// Fires when media3 dropped the video track because no renderer supports it.
+  final videoUnsupported = StreamController<ExoVideoUnsupported>.broadcast();
 
   /// Last state seen, so a screen that subscribes mid-playback is not blank.
   ExoPlayerBridgeState latest = const ExoPlayerBridgeState();
@@ -128,6 +162,34 @@ class _ExoEventPump {
         latest = readyState;
         state.add(latest);
         ready.add(readyState);
+      case 'first_frame':
+      case 'seek_landed':
+        final perfEvent = ExoPerfEvent(
+          kind: event,
+          elapsedMs: _readInt(raw['elapsedMs']),
+          position: Duration(milliseconds: _readMs(raw['positionMs'])),
+          fromPosition: raw['fromMs'] == null
+              ? null
+              : Duration(milliseconds: _readMs(raw['fromMs'])),
+          requestedPosition: raw['requestedMs'] == null
+              ? null
+              : Duration(milliseconds: _readMs(raw['requestedMs'])),
+        );
+        AppLog.instance.i(
+          'ExoPlayer',
+          '${perfEvent.kind} native=${perfEvent.elapsedMs}ms '
+              'pos=${perfEvent.position.inMilliseconds}ms '
+              'from=${perfEvent.fromPosition?.inMilliseconds} '
+              'target=${perfEvent.requestedPosition?.inMilliseconds}',
+        );
+        perf.add(perfEvent);
+      case 'video_unsupported':
+        final codec = raw['codec']?.toString() ?? '';
+        AppLog.instance.w(
+          'ExoPlayer',
+          'video_unsupported codec=$codec reason=${raw['reason']}',
+        );
+        videoUnsupported.add(ExoVideoUnsupported(codec: codec));
       default:
         break;
     }
@@ -168,7 +230,42 @@ class ExoPlayerBridge {
   Stream<void> get completedStream => _pump.completed.stream;
   Stream<ExoPlayerBridgeState> get readyStream => _pump.ready.stream;
 
+  /// Native first-frame / seek-landed latency events.
+  Stream<ExoPerfEvent> get perfStream => _pump.perf.stream;
+
+  /// Fires when the prepared source has no decodable video track.
+  Stream<ExoVideoUnsupported> get videoUnsupportedStream =>
+      _pump.videoUnsupported.stream;
+
   ExoPlayerBridgeState get state => _pump.latest;
+
+  /// Cached capability probe (native MediaCodec list → what this device can
+  /// actually decode). `null` when the channel is unavailable.
+  static ExoDecoderCapabilities? _decoderCapabilities;
+
+  Future<ExoDecoderCapabilities?> getDecoderCapabilities() async {
+    final cached = _decoderCapabilities;
+    if (cached != null) return cached;
+    try {
+      final raw = await _method.invokeMapMethod<String, dynamic>(
+        'getVideoDecoderCapabilities',
+      );
+      if (raw == null) return null;
+      final caps = ExoDecoderCapabilities(
+        probed: raw['supported'] != false,
+        dolbyVision: raw['dolbyVision'] == true,
+        videoMimes: (raw['videoMimes'] as List?)
+                ?.map((e) => e.toString())
+                .toList(growable: false) ??
+            const [],
+      );
+      _decoderCapabilities = caps;
+      return caps;
+    } catch (e) {
+      AppLog.instance.w('ExoPlayer', 'decoder capability probe failed: $e');
+      return null;
+    }
+  }
 
   void startListening() => _pump.attach(sessionId);
 
@@ -258,6 +355,15 @@ class ExoPlayerBridge {
   /// Scales native (muxed) subtitle text; 1.0 = the authored default (42).
   Future<void> setSubtitleFontScale(double scale) =>
       _method.invokeMethod<void>('setSubtitleFontScale', {'scale': scale});
+
+  Future<void> setSubtitleStyle(
+    SubtitleStyleConfig style, {
+    required double fontScale,
+  }) =>
+      _method.invokeMethod<void>(
+        'setSubtitleStyle',
+        style.toNativeAndroidArgs(fontScale: fontScale),
+      );
 
   /// Video scaling mode (`AspectRatioFrameLayout.RESIZE_MODE_*` via
   /// [VideoFitMode.nativeValue]). Stored natively, so it survives a

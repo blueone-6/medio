@@ -1,21 +1,23 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 
 import '../../models/emby/emby_media_item.dart';
 import '../../services/emby_service.dart';
 import '../../utils/media_navigation.dart';
-import '../library/library_browse_recommend_card.dart';
 import 'tv_focus_ring.dart';
 import 'tv_grid_poster_card.dart';
 import 'tv_home_layout.dart';
 
-/// TV 媒体库/电影/电视剧浏览网格：两行大卡、D-Pad 焦点、进入详情（无快捷播放）。
+/// TV 媒体库/电影/电视剧浏览网格：两行纯净 2:3 大卡、D-Pad 焦点、驱动背景氛围。
 class TvLibraryBrowseGrid extends StatefulWidget {
   const TvLibraryBrowseGrid({
     super.key,
     required this.items,
     required this.emby,
     this.onBrowseIntoFolder,
+    this.onItemFocused,
     this.autofocusFirst = true,
     this.loadingMore = false,
     this.hasMore = true,
@@ -25,13 +27,13 @@ class TvLibraryBrowseGrid extends StatefulWidget {
   final List<EmbyMediaItem> items;
   final EmbyService emby;
   final void Function(EmbyMediaItem folder)? onBrowseIntoFolder;
+  final ValueChanged<EmbyMediaItem>? onItemFocused;
   final bool autofocusFirst;
   final bool loadingMore;
   final bool hasMore;
   final VoidCallback? onNearEnd;
 
   static const visibleRows = 2;
-  static const _titleBandHeight = 26.0;
 
   @override
   State<TvLibraryBrowseGrid> createState() => _TvLibraryBrowseGridState();
@@ -61,7 +63,8 @@ class _TvLibraryBrowseGridState extends State<TvLibraryBrowseGrid> {
     }
   }
 
-  void _onCellFocused(int index, _TvGridLayout layout) {
+  void _onCellFocused(int index, EmbyMediaItem item, _TvGridLayout layout) {
+    widget.onItemFocused?.call(item);
     _scrollToIndex(index: index, layout: layout);
   }
 
@@ -100,29 +103,45 @@ class _TvLibraryBrowseGridState extends State<TvLibraryBrowseGrid> {
     });
   }
 
-  _TvGridLayout _layoutFor(double gridW, double gridH, double viewportW) {
+  _TvGridLayout _layoutFor(
+    double gridW,
+    double gridH,
+    double viewportW,
+    double titleBandHeight,
+  ) {
     const spacing = TvHomeLayout.railGap;
-    final rowH =
-        (gridH - spacing * (TvLibraryBrowseGrid.visibleRows - 1)) /
-            TvLibraryBrowseGrid.visibleRows;
+    final rowH = (gridH - spacing * (TvLibraryBrowseGrid.visibleRows - 1)) /
+        TvLibraryBrowseGrid.visibleRows;
 
-    final designW = TvHomeLayout.scaled(TvHomeLayout.designPosterWidth, viewportW);
+    final designW =
+        TvHomeLayout.scaled(TvHomeLayout.designPosterWidth, viewportW);
     var columns = ((gridW + spacing) / (designW + spacing)).floor().clamp(4, 6);
-    var tileW = (gridW - spacing * (columns - 1)) / columns;
-    var focusMargin = TvHomeLayout.focusMarginFor(tileW);
-    var posterH = rowH - focusMargin * 2 - TvLibraryBrowseGrid._titleBandHeight;
+    late double tileW;
+    late double focusMargin;
+    late double posterW;
+    late double posterH;
 
-    while (posterH * TvHomeLayout.posterAspect > tileW && columns > 3) {
-      columns--;
+    while (true) {
       tileW = (gridW - spacing * (columns - 1)) / columns;
-      focusMargin = TvHomeLayout.focusMarginFor(tileW);
-      posterH = rowH - focusMargin * 2 - TvLibraryBrowseGrid._titleBandHeight;
+      focusMargin = TvHomeLayout.focusMarginFor(tileW, scaleFocused: false);
+      final innerW = math.max(0.0, tileW - focusMargin * 2);
+      final maxPosterH =
+          math.max(0.0, rowH - focusMargin * 2 - titleBandHeight);
+      if (maxPosterH * TvHomeLayout.posterAspect > innerW && columns > 3) {
+        columns--;
+        continue;
+      }
+      // Strictly preserve 2:3 poster aspect ratio inside [innerW x maxPosterH].
+      posterH = math.min(maxPosterH, innerW / TvHomeLayout.posterAspect);
+      posterW = posterH * TvHomeLayout.posterAspect;
+      break;
     }
 
     return _TvGridLayout(
       columns: columns,
       rowH: rowH,
       tileW: tileW,
+      posterW: posterW,
       posterH: posterH,
       focusMargin: focusMargin,
       spacing: spacing,
@@ -132,6 +151,8 @@ class _TvLibraryBrowseGridState extends State<TvLibraryBrowseGrid> {
   @override
   Widget build(BuildContext context) {
     final viewportW = TvHomeLayout.viewportWidthOf(context);
+    final titleBandHeight =
+        TvGridPosterCard.titleBandHeightFor(MediaQuery.textScalerOf(context));
 
     return FocusTraversalGroup(
       child: LayoutBuilder(
@@ -140,7 +161,13 @@ class _TvLibraryBrowseGridState extends State<TvLibraryBrowseGrid> {
           final gridH = constraints.maxHeight;
           if (gridW < 48 || gridH < 48) return const SizedBox.shrink();
 
-          final layout = _layoutFor(gridW, gridH, viewportW);
+          final layout = _layoutFor(gridW, gridH, viewportW, titleBandHeight);
+          if (layout.posterH <= 0 ||
+              layout.posterW <= 0 ||
+              layout.tileW <= 0 ||
+              layout.rowH <= 0) {
+            return const SizedBox.shrink();
+          }
           final itemCount =
               widget.items.length + (widget.loadingMore ? layout.columns : 0);
 
@@ -175,7 +202,7 @@ class _TvLibraryBrowseGridState extends State<TvLibraryBrowseGrid> {
                 layout: layout,
                 autofocus: widget.autofocusFirst && index == 0,
                 onBrowseIntoFolder: widget.onBrowseIntoFolder,
-                onFocused: () => _onCellFocused(index, layout),
+                onFocused: () => _onCellFocused(index, item, layout),
               );
             },
           );
@@ -190,6 +217,7 @@ class _TvGridLayout {
     required this.columns,
     required this.rowH,
     required this.tileW,
+    required this.posterW,
     required this.posterH,
     required this.focusMargin,
     required this.spacing,
@@ -198,6 +226,7 @@ class _TvGridLayout {
   final int columns;
   final double rowH;
   final double tileW;
+  final double posterW;
   final double posterH;
   final double focusMargin;
   final double spacing;
@@ -226,34 +255,27 @@ class _TvLibraryGridCell extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return RepaintBoundary(
-      child: Padding(
-        padding: EdgeInsets.all(layout.focusMargin),
-        child: TvFocusRing(
-          autofocus: autofocus,
-          scaleFocused: false,
-          onActivate: () => openLibraryMediaItemDetail(
-            context,
-            item,
-            onBrowseIntoFolder: onBrowseIntoFolder,
+      child: Center(
+        child: Padding(
+          padding: EdgeInsets.all(layout.focusMargin),
+          child: TvFocusRing(
+            autofocus: autofocus,
+            scaleFocused: false,
+            onActivate: () => openLibraryMediaItemDetail(
+              context,
+              item,
+              onBrowseIntoFolder: onBrowseIntoFolder,
+            ),
+            onFocusChange: (focused) {
+              if (focused) onFocused();
+            },
+            child: TvGridPosterCard(
+              item: item,
+              emby: emby,
+              posterWidth: layout.posterW,
+              posterHeight: layout.posterH,
+            ),
           ),
-          onFocusChange: (focused) {
-            if (focused) onFocused();
-          },
-          child: item.isLibraryBrowseCategory
-              ? LibraryBrowseRecommendCard(
-                  item: item,
-                  emby: emby,
-                  usePcRecommendStyle: false,
-                  tvMode: true,
-                  maxPosterHeight: layout.posterH,
-                  onBrowseIntoFolder: onBrowseIntoFolder,
-                )
-              : TvGridPosterCard(
-                  item: item,
-                  emby: emby,
-                  posterWidth: layout.tileW - layout.focusMargin * 2,
-                  posterHeight: layout.posterH,
-                ),
         ),
       ),
     );

@@ -39,7 +39,9 @@ bool isStaleReader({
   required int minDistanceBytes,
   required Duration minAlive,
   bool wasStale = false,
+  bool superseded = false,
 }) {
+  if (superseded) return true;
   if (id == newestId) return false;
   if (id > newestId) return false;
   final distance = (positionBytes - newestPositionBytes).abs();
@@ -48,4 +50,28 @@ bool isStaleReader({
   if (newestAlive < minAlive) return false;
   if (alive < minAlive) return false;
   return true;
+}
+
+/// Whether an older open-ended relay should be superseded immediately when a
+/// newer non-tail open-ended relay jumps far away (seek or mid-file resume).
+///
+/// Unlike periodic staleness sweeping (which waits [minAlive] to spare short
+/// container probes), a real position jump proves the player has already moved
+/// its active consumer to [newStartBytes]; letting older relays keep pulling
+/// during a 6 s grace window saturates throttled netdisk CDNs and trips rate
+/// limits (`115 pmt`).
+bool shouldSupersedeRelayOnJump({
+  required int olderId,
+  required int olderServedPos,
+  required bool olderIsBounded,
+  required int newerId,
+  required int newStartBytes,
+  required bool newerIsBounded,
+  required bool newerIsTailProbe,
+  required int minJumpBytes,
+}) {
+  if (olderId >= newerId) return false;
+  if (olderIsBounded || newerIsBounded || newerIsTailProbe) return false;
+  if (olderServedPos <= 0) return false;
+  return (olderServedPos - newStartBytes).abs() > minJumpBytes;
 }

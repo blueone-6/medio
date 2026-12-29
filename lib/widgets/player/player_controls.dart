@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show ValueListenable, listEquals;
 import 'package:flutter/material.dart';
@@ -12,8 +13,10 @@ import '../../core/player/player_mpv_properties.dart';
 import '../../core/logging/app_log.dart';
 import '../tv/tv_keyboard_handler.dart';
 import '../../core/player/apply_emby_subtitle.dart';
+import '../../core/player/chapter_timeline.dart';
 import '../../core/player/player_subtitle_visibility.dart';
 import '../../core/player/select_embedded_subtitle.dart';
+import '../../core/player/skip_intro_outro.dart';
 import '../../core/player/emby_subtitle_match.dart';
 import '../../core/player/subtitle_emby_index.dart';
 import '../../core/player/subtitle_offset.dart';
@@ -23,8 +26,11 @@ import '../../core/player/player_subtitle_delay.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_radius.dart';
 import 'offset_stepper.dart';
+import 'player_hud_surface.dart';
 import 'player_menu_sheet.dart';
+import 'timeline_chapter_preview.dart';
 
+import '../../models/emby/emby_chapter.dart';
 import '../../models/emby/emby_subtitle_option.dart';
 import '../../providers/settings_provider.dart';
 import '../../services/playback_preferences_service.dart';
@@ -51,6 +57,18 @@ class PlayerControls extends ConsumerStatefulWidget {
     this.onNextEpisode,
     this.episodeListOpen = false,
     this.onToggleEpisodeList,
+    this.hasSkipConfig = false,
+    this.onOpenSkipSettings,
+    this.danmakuEnabled = false,
+    this.onOpenDanmakuSettings,
+    this.onOpenSubtitleStyle,
+    this.isMiniWindow = false,
+    this.onToggleMiniWindow,
+    this.chapters = const [],
+    this.introWindow,
+    this.outroTrigger,
+    this.chapterImageUrlBuilder,
+    this.imageHeaders = const <String, String>{},
     this.compact = false,
     this.onPlayPause,
   });
@@ -75,6 +93,18 @@ class PlayerControls extends ConsumerStatefulWidget {
   final VoidCallback? onNextEpisode;
   final bool episodeListOpen;
   final VoidCallback? onToggleEpisodeList;
+  final bool hasSkipConfig;
+  final VoidCallback? onOpenSkipSettings;
+  final bool danmakuEnabled;
+  final VoidCallback? onOpenDanmakuSettings;
+  final VoidCallback? onOpenSubtitleStyle;
+  final bool isMiniWindow;
+  final VoidCallback? onToggleMiniWindow;
+  final List<EmbyChapter> chapters;
+  final SkipIntroWindow? introWindow;
+  final ({Duration triggerAt, bool isEarlyOutro})? outroTrigger;
+  final String? Function(EmbyChapter chapter)? chapterImageUrlBuilder;
+  final Map<String, String> imageHeaders;
   final bool compact;
 
   /// Toggles playback through the owning screen. The screen must be the one
@@ -127,7 +157,9 @@ class _PlayerControlsState extends ConsumerState<PlayerControls> {
   static final Object _volumeTapGroup = Object();
   bool _volumeDragging = false;
 
-  late final Stream<void> _playerStateStream;
+  late final StreamController<void> _timelineStateController;
+  late final StreamController<void> _controlsStateController;
+  final List<StreamSubscription<dynamic>> _playerStateSubs = [];
 
   static const _playbackRates = <double>[0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
   static const _volumeAutoHideDelay = Duration(seconds: 3);
@@ -163,11 +195,11 @@ class _PlayerControlsState extends ConsumerState<PlayerControls> {
     if (!_isDpad) {
       if (filled) {
         return Container(
-          width: 40,
-          height: 40,
+          width: 42,
+          height: 42,
           decoration: BoxDecoration(
             color: fillColor ?? color,
-            borderRadius: AppRadius.smR,
+            borderRadius: AppRadius.mdR,
           ),
           child: IconButton(
             style: IconButton.styleFrom(
@@ -208,6 +240,8 @@ class _PlayerControlsState extends ConsumerState<PlayerControls> {
   }
 
   Widget _transportRateBtn(double rate) {
+    final palette = context.playerColors;
+    final activeRate = (rate - 1.0).abs() > 0.01;
     if (!_isDpad) {
       return Theme(
         data: _popupTheme(context),
@@ -217,7 +251,10 @@ class _PlayerControlsState extends ConsumerState<PlayerControls> {
           surfaceTintColor: Colors.transparent,
           shadowColor: Colors.black54,
           elevation: 10,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          shape: RoundedRectangleBorder(
+            borderRadius: AppRadius.mdR,
+            side: BorderSide(color: palette.hudBorder),
+          ),
           onOpened: _notify,
           itemBuilder: (ctx) => [
             for (final r in _playbackRates)
@@ -230,19 +267,29 @@ class _PlayerControlsState extends ConsumerState<PlayerControls> {
               ),
           ],
           onSelected: _pickRate,
-          child: SizedBox(
-            height: _hitSize,
+          child: Container(
+            height: 30,
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            decoration: BoxDecoration(
+              color: activeRate
+                  ? palette.accent.withValues(alpha: 0.16)
+                  : const Color(0x16FFFFFF),
+              borderRadius: AppRadius.smR,
+              border: Border.all(
+                color: activeRate
+                    ? palette.accent.withValues(alpha: 0.45)
+                    : palette.hudBorder,
+              ),
+            ),
             child: Center(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 7),
-                child: Text(
-                  _fmtRate(rate),
-                  style: const TextStyle(
-                    color: _foreground,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w500,
-                    height: 1,
-                  ),
+              child: Text(
+                _fmtRate(rate),
+                style: TextStyle(
+                  color: activeRate ? palette.accent : _foreground,
+                  fontSize: 12.5,
+                  fontWeight: activeRate ? FontWeight.w600 : FontWeight.w500,
+                  height: 1,
+                  fontFeatures: const [FontFeature.tabularFigures()],
                 ),
               ),
             ),
@@ -253,7 +300,7 @@ class _PlayerControlsState extends ConsumerState<PlayerControls> {
 
     return TvFocusIconButton(
       label: _fmtRate(rate),
-      color: _foreground,
+      color: activeRate ? palette.accent : _foreground,
       size: _tvBtnSize,
       onActivate: () => _showTvRatePicker(rate),
       onFocusChange: (focused) {
@@ -320,14 +367,7 @@ class _PlayerControlsState extends ConsumerState<PlayerControls> {
   static const _foreground = PlayerPaletteDefaults.foreground;
   static const _foregroundDim = PlayerPaletteDefaults.foregroundDim;
 
-  Color _playerAccent(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    // Use the current theme's primary with adjusted brightness for dark bg
-    return HSLColor.fromColor(scheme.primary)
-        .withSaturation(0.7)
-        .withLightness(0.65)
-        .toColor();
-  }
+  Color _playerAccent(BuildContext context) => context.playerColors.accent;
 
   // ── Lifecycle ──
 
@@ -336,7 +376,7 @@ class _PlayerControlsState extends ConsumerState<PlayerControls> {
     super.initState();
     // NOTE: do NOT read inherited widgets (ProviderScope.containerOf) here —
     // dependOnInheritedWidgetOfExactType throws during initState in debug builds.
-    _playerStateStream = _createPlayerStateStream(widget.player);
+    _initPlayerStateStreams(widget.player);
     SubtitleSwitchQueue.busy.addListener(_onSubtitleBusyChanged);
     widget.volumeShowToken?.addListener(_onVolumeShowToken);
     _embyIndexTracks = fallbackEmbyIndexTrackMap(
@@ -373,6 +413,12 @@ class _PlayerControlsState extends ConsumerState<PlayerControls> {
     SubtitleSwitchQueue.busy.removeListener(_onSubtitleBusyChanged);
     _tracksSub?.cancel();
     _trackSub?.cancel();
+    for (final s in _playerStateSubs) {
+      s.cancel();
+    }
+    _playerStateSubs.clear();
+    _timelineStateController.close();
+    _controlsStateController.close();
     widget.volumeShowToken?.removeListener(_onVolumeShowToken);
     _volumeHideTimer?.cancel();
     _pendingSeekTimer?.cancel();
@@ -384,24 +430,30 @@ class _PlayerControlsState extends ConsumerState<PlayerControls> {
     _showVolumeSlider();
   }
 
-  Stream<void> _createPlayerStateStream(Player player) {
-    final controller = StreamController<void>.broadcast();
-    void emit(_) => controller.add(null);
-    final sub = <StreamSubscription>[
-      player.stream.position.listen(emit),
-      player.stream.duration.listen(emit),
-      player.stream.volume.listen(emit),
-      player.stream.rate.listen(emit),
-      player.stream.tracks.listen(emit),
-      player.stream.track.listen(emit),
-      player.stream.playing.listen(emit),
-    ];
-    controller.onCancel = () {
-      for (final s in sub) {
-        s.cancel();
+  void _initPlayerStateStreams(Player player) {
+    _timelineStateController = StreamController<void>.broadcast();
+    _controlsStateController = StreamController<void>.broadcast();
+    void emitTimeline(_) {
+      if (!_timelineStateController.isClosed) {
+        _timelineStateController.add(null);
       }
-    };
-    return controller.stream;
+    }
+
+    void emitControls(_) {
+      if (!_controlsStateController.isClosed) {
+        _controlsStateController.add(null);
+      }
+    }
+
+    _playerStateSubs.addAll([
+      player.stream.position.listen(emitTimeline),
+      player.stream.duration.listen(emitTimeline),
+      player.stream.volume.listen(emitControls),
+      player.stream.rate.listen(emitControls),
+      player.stream.tracks.listen(emitControls),
+      player.stream.track.listen(emitControls),
+      player.stream.playing.listen(emitControls),
+    ]);
   }
 
   @override
@@ -669,9 +721,7 @@ class _PlayerControlsState extends ConsumerState<PlayerControls> {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
-        content: Text(
-          'PGS 特效字幕需要完整版 libmpv 支持，请选用 Simplified / 外挂 SRT 文本轨。',
-        ),
+        content: Text('当前暂不支持此图形字幕，请切换其他文本字幕。'),
         duration: Duration(seconds: 6),
       ),
     );
@@ -713,40 +763,47 @@ class _PlayerControlsState extends ConsumerState<PlayerControls> {
 
     unawaited(
       SubtitleSwitchQueue.runSerial((gen) async {
-        if (!mounted) return;
         _manualSubtitlePickMade = true;
         SubtitleSwitchQueue.recordSwitchStart(_player.state.position);
-        setState(() {
-          _pendingEmbySubtitleId = null;
-          if (t.id == 'auto') {
-            _autoSubtitleActive = true;
-            _activeEmbySubtitleId = null;
-          } else if (t.id == 'no') {
-            _autoSubtitleActive = false;
-            _activeEmbySubtitleId = null;
-          } else {
-            _autoSubtitleActive = false;
-            _activeEmbySubtitleId = null;
-          }
-        });
+        if (mounted) {
+          setState(() {
+            _pendingEmbySubtitleId = null;
+            if (t.id == 'auto') {
+              _autoSubtitleActive = true;
+              _activeEmbySubtitleId = null;
+            } else if (t.id == 'no') {
+              _autoSubtitleActive = false;
+              _activeEmbySubtitleId = null;
+            } else {
+              _autoSubtitleActive = false;
+              _activeEmbySubtitleId = null;
+            }
+          });
+        }
 
+        final container = _containerCache;
         var ok = true;
         if (t.id == 'no') {
           await SubtitleSwitchQueue.withMpv(
             () => _player.activateSubtitleTrack(t, reason: 'menu_no'),
           );
         } else if (t.id == 'auto') {
+          final emby = container != null
+              ? container.read(embyServiceProvider)
+              : ref.read(embyServiceProvider);
           ok = await selectEmbeddedSubtitle(
             player: _player,
             embyOptions: widget.embySubtitles,
-            emby: ref.read(embyServiceProvider),
+            emby: emby,
             generation: gen,
           );
         } else if (!t.uri && !t.data) {
           if (!isPgsMuxedSubtitle(t)) {
             final embyOpt = embyTextOptionForMuxed(t, widget.embySubtitles);
             if (embyOpt != null) {
-              final emby = ref.read(embyServiceProvider);
+              final emby = container != null
+                  ? container.read(embyServiceProvider)
+                  : ref.read(embyServiceProvider);
               ok = await applyEmbySubtitle(
                 player: _player,
                 option: embyOpt,
@@ -756,11 +813,12 @@ class _PlayerControlsState extends ConsumerState<PlayerControls> {
               if (!SubtitleSwitchQueue.isCurrent(gen)) return;
               if (ok) {
                 await _persistSubtitleSelection(embyOpt.selectionId);
-                if (!mounted) return;
-                setState(() {
-                  _activeEmbySubtitleId = embyOpt.selectionId;
-                  _autoSubtitleActive = false;
-                });
+                if (mounted) {
+                  setState(() {
+                    _activeEmbySubtitleId = embyOpt.selectionId;
+                    _autoSubtitleActive = false;
+                  });
+                }
                 if (SubtitleSwitchQueue.isCurrent(gen)) {
                   await _reapplySubtitleDelay();
                 }
@@ -778,8 +836,8 @@ class _PlayerControlsState extends ConsumerState<PlayerControls> {
               reason: 'menu_muxed_${t.id}',
             ),
           );
-          if (!mounted || !SubtitleSwitchQueue.isCurrent(gen)) return;
-          if (!ok && isPgsMuxedSubtitle(t)) _showPgsUnavailableHint();
+          if (!SubtitleSwitchQueue.isCurrent(gen)) return;
+          if (!ok && isPgsMuxedSubtitle(t) && mounted) _showPgsUnavailableHint();
         } else {
           await SubtitleSwitchQueue.withMpv(
             () =>
@@ -1036,11 +1094,10 @@ class _PlayerControlsState extends ConsumerState<PlayerControls> {
     return TapRegion(
       groupId: _volumeTapGroup,
       onTapOutside: (_) => _hideVolumeSlider(),
-      child: Material(
-        color: const Color(0xE6212121),
-        borderRadius: BorderRadius.circular(10),
-        elevation: 12,
-        shadowColor: Colors.black54,
+      child: PlayerCinemaGlass(
+        borderRadius: AppRadius.mdR,
+        blurSigma: 14,
+        opacity: 0.88,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
           child: Listener(
@@ -1078,6 +1135,7 @@ class _PlayerControlsState extends ConsumerState<PlayerControls> {
   }
 
   Widget _buildVolumeTrack(double vol) {
+    final palette = context.playerColors;
     final frac = (vol / 100).clamp(0.0, 1.0);
     final thumbY = frac * _volumeTrackH;
     return Stack(
@@ -1089,7 +1147,7 @@ class _PlayerControlsState extends ConsumerState<PlayerControls> {
               width: 3,
               height: _volumeTrackH,
               decoration: BoxDecoration(
-                  color: const Color(0x33FFFFFF),
+                  color: palette.progressTrack,
                   borderRadius: BorderRadius.circular(1.5))),
           // Filled
           Positioned(
@@ -1098,7 +1156,7 @@ class _PlayerControlsState extends ConsumerState<PlayerControls> {
                   width: 3,
                   height: thumbY.clamp(0.0, _volumeTrackH),
                   decoration: BoxDecoration(
-                      color: const Color(0xE6FFFFFF),
+                      color: palette.accent,
                       borderRadius: BorderRadius.circular(1.5)))),
           // Thumb
           Positioned(
@@ -1107,8 +1165,13 @@ class _PlayerControlsState extends ConsumerState<PlayerControls> {
               child: Container(
                   width: _volumeThumbR * 2,
                   height: _volumeThumbR * 2,
-                  decoration: const BoxDecoration(
-                      color: _foreground, shape: BoxShape.circle))),
+                  decoration: BoxDecoration(
+                      color: palette.foreground,
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: const Color(0xCC0A0A0C),
+                        width: 1.5,
+                      )))),
         ]);
   }
 
@@ -1298,9 +1361,12 @@ class _PlayerControlsState extends ConsumerState<PlayerControls> {
   /// Applies an absolute subtitle offset (ms), clamped to the shared range.
   Future<void> _applySubtitleOffsetMs(int ms) async {
     final n = clampSubtitleOffsetMs(ms);
-    final settings = ref.read(settingsServiceProvider);
+    final container = _containerCache;
+    final settings = container != null
+        ? container.read(settingsServiceProvider)
+        : (mounted ? ref.read(settingsServiceProvider) : null);
     try {
-      await settings.setSubtitleOffsetMs(n);
+      await settings?.setSubtitleOffsetMs(n);
       await _player.setSubtitleDelay(Duration(milliseconds: n));
     } catch (e, st) {
       AppLog.instance.e(
@@ -1314,7 +1380,11 @@ class _PlayerControlsState extends ConsumerState<PlayerControls> {
 
   Future<void> _adjustSubDelay(int deltaMs) async {
     _notify();
-    final settings = ref.read(settingsServiceProvider);
+    final container = _containerCache;
+    final settings = container != null
+        ? container.read(settingsServiceProvider)
+        : (mounted ? ref.read(settingsServiceProvider) : null);
+    if (settings == null) return;
     await _applySubtitleOffsetMs(settings.subtitleOffsetMs + deltaMs);
   }
 
@@ -1327,9 +1397,11 @@ class _PlayerControlsState extends ConsumerState<PlayerControls> {
     _audioDelaySeconds = next / 1000.0;
     try {
       await _player.setMpvProperty('audio-delay', mpvAudioDelaySeconds(next));
-      await ref
-          .read(settingsServiceProvider)
-          .setAudioDelayMsFor(widget.itemId, next);
+      final container = _containerCache;
+      final settings = container != null
+          ? container.read(settingsServiceProvider)
+          : (mounted ? ref.read(settingsServiceProvider) : null);
+      await settings?.setAudioDelayMsFor(widget.itemId, next);
     } catch (e, st) {
       AppLog.instance.e(
         'PlayerControls',
@@ -1401,6 +1473,7 @@ class _PlayerControlsState extends ConsumerState<PlayerControls> {
     _notify();
     await _refreshEmbyTrackMap();
     await _refreshAudioDelayFromMpv();
+    if (!mounted) return;
 
     final settings = ref.read(settingsServiceProvider);
     final subLabel = _activeSubtitleMenuLabel(currentSub);
@@ -1443,6 +1516,33 @@ class _PlayerControlsState extends ConsumerState<PlayerControls> {
               label: '音轨', value: audioLabel, children: audioRows),
           PlayerMenuRow(
               label: '字幕', value: subLabel, children: subRows),
+          if (widget.showEpisodeControls && widget.onOpenSkipSettings != null)
+            PlayerMenuRow(
+              label: '片头片尾',
+              value: widget.hasSkipConfig ? '已配置' : '默认',
+              onTap: () {
+                popSheet();
+                widget.onOpenSkipSettings?.call();
+              },
+            ),
+          if (widget.onOpenDanmakuSettings != null)
+            PlayerMenuRow(
+              label: '弹幕',
+              value: widget.danmakuEnabled ? '已开启' : '关闭',
+              onTap: () {
+                popSheet();
+                widget.onOpenDanmakuSettings?.call();
+              },
+            ),
+          if (widget.onOpenSubtitleStyle != null)
+            PlayerMenuRow(
+              label: '字幕外观精调',
+              value: '描边 / 阴影 / 位置',
+              onTap: () {
+                popSheet();
+                widget.onOpenSubtitleStyle?.call();
+              },
+            ),
           // Offsets live on the root page (not a nested page): the sheet only
           // refreshes root rows on rebuild, so a stepper one level down would
           // keep showing the value it was pushed with.
@@ -1525,6 +1625,7 @@ class _PlayerControlsState extends ConsumerState<PlayerControls> {
   ) async {
     _notify();
     await _refreshAudioDelayFromMpv();
+    if (!mounted) return;
     return _showPlayerMenuSheet(
       title: '音轨',
       showCount: true,
@@ -1716,6 +1817,17 @@ class _PlayerControlsState extends ConsumerState<PlayerControls> {
             },
           ),
         ),
+        if (widget.onOpenSubtitleStyle != null) ...[
+          const PlayerMenuRow(sectionTitle: '字幕外观'),
+          PlayerMenuRow(
+            label: '字幕外观精调',
+            value: '描边 / 阴影 / 位置',
+            onTap: () {
+              popSheet();
+              widget.onOpenSubtitleStyle?.call();
+            },
+          ),
+        ],
       ],
     );
   }
@@ -1821,6 +1933,25 @@ class _PlayerControlsState extends ConsumerState<PlayerControls> {
               if (widget.showEpisodeControls &&
                   widget.onToggleEpisodeList != null)
                 _spacer(_groupSpacing),
+              if (widget.showEpisodeControls &&
+                  widget.onOpenSkipSettings != null) ...[
+                _compactIconBtn(
+                  Icons.fast_forward_rounded,
+                  '片头片尾',
+                  widget.hasSkipConfig ? menuAccent : _foreground,
+                  widget.onOpenSkipSettings,
+                ),
+                _spacer(_groupSpacing),
+              ],
+              if (widget.onOpenDanmakuSettings != null) ...[
+                _compactIconBtn(
+                  Icons.comment_outlined,
+                  '弹幕设置',
+                  widget.danmakuEnabled ? menuAccent : _foreground,
+                  widget.onOpenDanmakuSettings,
+                ),
+                _spacer(_groupSpacing),
+              ],
               if (widget.onToggleFullScreen != null)
                 _compactIconBtn(
                   widget.isFullScreen
@@ -1906,11 +2037,11 @@ class _PlayerControlsState extends ConsumerState<PlayerControls> {
 
   Widget _playButton(Color fill, Color onFill, bool playing) {
     return Container(
-      width: 40,
-      height: 40,
+      width: 42,
+      height: 42,
       decoration: BoxDecoration(
         color: fill,
-        borderRadius: AppRadius.smR,
+        borderRadius: AppRadius.mdR,
       ),
       child: IconButton(
         style: IconButton.styleFrom(
@@ -2074,6 +2205,30 @@ class _PlayerControlsState extends ConsumerState<PlayerControls> {
               onPressed: _deferEpisodeListToggle,
             ),
           ],
+          if (widget.showEpisodeControls && widget.onOpenSkipSettings != null) ...[
+            _spacer(_groupSpacing),
+            _transportBtn(
+              icon: Icons.fast_forward_rounded,
+              tooltip: '片头片尾',
+              color: widget.hasSkipConfig ? menuAccent : _foreground,
+              onPressed: () {
+                _notify();
+                widget.onOpenSkipSettings?.call();
+              },
+            ),
+          ],
+          if (widget.onOpenDanmakuSettings != null) ...[
+            _spacer(_groupSpacing),
+            _transportBtn(
+              icon: Icons.comment_outlined,
+              tooltip: '弹幕设置',
+              color: widget.danmakuEnabled ? menuAccent : _foreground,
+              onPressed: () {
+                _notify();
+                widget.onOpenDanmakuSettings?.call();
+              },
+            ),
+          ],
           if (widget.onToggleFullScreen != null) ...[
             _spacer(_groupSpacing),
             _transportBtn(
@@ -2208,38 +2363,74 @@ class _PlayerControlsState extends ConsumerState<PlayerControls> {
         Expanded(
           child: Align(
             alignment: Alignment.centerRight,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                _buildAudioTrackMenu(
-                  tracks: tracks,
-                  currentAudio: currentAudio,
-                ),
-                _buildSubtitleMenu(tracks: tracks, currentSub: currentSub),
-                if (widget.showEpisodeControls &&
-                    widget.onToggleEpisodeList != null)
-                  _transportBtn(
-                    icon: widget.episodeListOpen
-                        ? Icons.playlist_play_rounded
-                        : Icons.playlist_play_outlined,
-                    tooltip: '选集',
-                    color: widget.episodeListOpen ? menuAccent : _foreground,
-                    onPressed: _deferEpisodeListToggle,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerRight,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _buildAudioTrackMenu(
+                    tracks: tracks,
+                    currentAudio: currentAudio,
                   ),
-                if (widget.onToggleFullScreen != null)
-                  _transportBtn(
-                    icon: widget.isFullScreen
-                        ? Icons.fullscreen_exit
-                        : Icons.fullscreen,
-                    tooltip: widget.isFullScreen ? '退出全屏' : '全屏',
-                    onPressed: () {
-                      _notify();
-                      WidgetsBinding.instance.addPostFrameCallback((_) {
-                        if (context.mounted) widget.onToggleFullScreen!();
-                      });
-                    },
-                  ),
-              ],
+                  _buildSubtitleMenu(tracks: tracks, currentSub: currentSub),
+                  if (widget.showEpisodeControls &&
+                      widget.onToggleEpisodeList != null)
+                    _transportBtn(
+                      icon: widget.episodeListOpen
+                          ? Icons.playlist_play_rounded
+                          : Icons.playlist_play_outlined,
+                      tooltip: '选集',
+                      color: widget.episodeListOpen ? menuAccent : _foreground,
+                      onPressed: _deferEpisodeListToggle,
+                    ),
+                  if (widget.showEpisodeControls &&
+                      widget.onOpenSkipSettings != null)
+                    _transportBtn(
+                      icon: Icons.fast_forward_rounded,
+                      tooltip: '片头片尾跳过',
+                      color: widget.hasSkipConfig ? menuAccent : _foreground,
+                      onPressed: () {
+                        _notify();
+                        widget.onOpenSkipSettings?.call();
+                      },
+                    ),
+                  if (widget.onOpenDanmakuSettings != null)
+                    _transportBtn(
+                      icon: Icons.comment_outlined,
+                      tooltip: '弹幕设置 (D 快捷开关)',
+                      color: widget.danmakuEnabled ? menuAccent : _foreground,
+                      onPressed: () {
+                        _notify();
+                        widget.onOpenDanmakuSettings?.call();
+                      },
+                    ),
+                  if (widget.onToggleMiniWindow != null)
+                    _transportBtn(
+                      icon: Icons.picture_in_picture_alt_rounded,
+                      tooltip:
+                          widget.isMiniWindow ? '退出小窗 (P)' : '置顶迷你小窗 (P)',
+                      color: widget.isMiniWindow ? menuAccent : _foreground,
+                      onPressed: () {
+                        _notify();
+                        widget.onToggleMiniWindow?.call();
+                      },
+                    ),
+                  if (widget.onToggleFullScreen != null)
+                    _transportBtn(
+                      icon: widget.isFullScreen
+                          ? Icons.fullscreen_exit
+                          : Icons.fullscreen,
+                      tooltip: widget.isFullScreen ? '退出全屏' : '全屏',
+                      onPressed: () {
+                        _notify();
+                        WidgetsBinding.instance.addPostFrameCallback((_) {
+                          if (context.mounted) widget.onToggleFullScreen!();
+                        });
+                      },
+                    ),
+                ],
+              ),
             ),
           ),
         ),
@@ -2254,9 +2445,12 @@ class _PlayerControlsState extends ConsumerState<PlayerControls> {
   @override
   Widget build(BuildContext context) {
     final palette = context.playerColors;
-    final playFill = context.appColors.playAction;
-    final playOn = context.appColors.onPlayAction;
-    final progressColor = palette.progressActive;
+    // Always lock play button & timeline accent to dark-cinema palette so
+    // light app themes (e.g. Warm Paper) never leak muted light-mode fills
+    // onto the dark player chrome.
+    final playFill = palette.accent;
+    final playOn = AppColors.contrastForeground(palette.accent);
+    final progressColor = palette.accent;
     final menuAccent = palette.accent;
 
     return Column(
@@ -2271,9 +2465,11 @@ class _PlayerControlsState extends ConsumerState<PlayerControls> {
               alignment: Alignment.bottomLeft,
               child: Padding(
                 padding: EdgeInsets.only(left: _barPadding.left - 2),
-                child: StreamBuilder<void>(
-                  stream: _playerStateStream,
-                  builder: (_, __) => _buildVolumePopover(_player.state.volume),
+                child: StreamBuilder<double>(
+                  stream: _player.stream.volume,
+                  initialData: _player.state.volume,
+                  builder: (_, snap) =>
+                      _buildVolumePopover(snap.data ?? _player.state.volume),
                 ),
               ),
             ),
@@ -2284,46 +2480,34 @@ class _PlayerControlsState extends ConsumerState<PlayerControls> {
           onPointerDown: (_) => _notify(),
           child: DecoratedBox(
             decoration: const BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [
-                  Color(0x00121212),
-                  Color(0xCC0A0A0A),
-                ],
-              ),
+              gradient: PlayerCinemaScrim.bottom,
             ),
             child: SafeArea(
               top: false,
               child: Padding(
                 padding: _barPadding,
-                child: StreamBuilder<void>(
-                  stream: _playerStateStream,
-                  builder: (context, _) {
-                    final positionProvider = widget.effectivePosition;
-                    final rawPos = _player.state.position;
-                    final safePos =
-                        positionProvider == null ? rawPos : positionProvider();
-                    final pos = _timelinePosition(safePos ?? Duration.zero);
-                    final dur = _player.state.duration;
-                    // When duration is unknown (0 or negative), show progress
-                    // as 0 instead of 1.0 (which would make the bar look full
-                    // and allow seeks to a bogus maxMs=1 target).
-                    final durKnown = dur.inMilliseconds > 1000;
-                    final maxMs =
-                        durKnown ? dur.inMilliseconds : 1;
-                    final progress = durKnown
-                        ? (pos.inMilliseconds / maxMs).clamp(0.0, 1.0)
-                        : 0.0;
-                    final vol = _player.state.volume;
-                    final rate = _player.state.rate;
-                    final tracks = _player.state.tracks;
-                    final currentSub = _player.state.track.subtitle;
-                    final playing = _player.state.playing;
-                    return Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        _buildTimelineWithGesturePreview(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    StreamBuilder<void>(
+                      stream: _timelineStateController.stream,
+                      builder: (context, _) {
+                        final positionProvider = widget.effectivePosition;
+                        final rawPos = _player.state.position;
+                        final safePos = positionProvider == null
+                            ? rawPos
+                            : positionProvider();
+                        final pos = _timelinePosition(safePos ?? Duration.zero);
+                        final dur = _player.state.duration;
+                        // When duration is unknown (0 or negative), show progress
+                        // as 0 instead of 1.0 (which would make the bar look full
+                        // and allow seeks to a bogus maxMs=1 target).
+                        final durKnown = dur.inMilliseconds > 1000;
+                        final maxMs = durKnown ? dur.inMilliseconds : 1;
+                        final progress = durKnown
+                            ? (pos.inMilliseconds / maxMs).clamp(0.0, 1.0)
+                            : 0.0;
+                        return _buildTimelineWithGesturePreview(
                           context,
                           progressColor,
                           menuAccent,
@@ -2331,10 +2515,20 @@ class _PlayerControlsState extends ConsumerState<PlayerControls> {
                           dur,
                           maxMs,
                           progress,
-                        ),
-                        const SizedBox(height: 6),
-                        if (_isDpad && !widget.compact)
-                          _buildFullTransportRow(
+                        );
+                      },
+                    ),
+                    const SizedBox(height: 6),
+                    StreamBuilder<void>(
+                      stream: _controlsStateController.stream,
+                      builder: (context, _) {
+                        final vol = _player.state.volume;
+                        final rate = _player.state.rate;
+                        final tracks = _player.state.tracks;
+                        final currentSub = _player.state.track.subtitle;
+                        final playing = _player.state.playing;
+                        if (_isDpad && !widget.compact) {
+                          return _buildFullTransportRow(
                             playFill: playFill,
                             playOn: playOn,
                             menuAccent: menuAccent,
@@ -2344,37 +2538,37 @@ class _PlayerControlsState extends ConsumerState<PlayerControls> {
                             currentAudio: _player.state.track.audio,
                             rate: rate,
                             vol: vol,
-                          )
-                        else
-                          SizedBox(
-                            height: _hitSize,
-                            child: widget.compact
-                                ? _buildCompactTransportRow(
-                                    playFill: playFill,
-                                    playOn: playOn,
-                                    menuAccent: menuAccent,
-                                    playing: playing,
-                                    tracks: tracks,
-                                    currentSub: currentSub,
-                                    currentAudio: _player.state.track.audio,
-                                    rate: rate,
-                                    vol: vol,
-                                  )
-                                : _buildFullTransportRow(
-                                    playFill: playFill,
-                                    playOn: playOn,
-                                    menuAccent: menuAccent,
-                                    playing: playing,
-                                    tracks: tracks,
-                                    currentSub: currentSub,
-                                    currentAudio: _player.state.track.audio,
-                                    rate: rate,
-                                    vol: vol,
-                                  ),
-                          ),
-                      ],
-                    );
-                  },
+                          );
+                        }
+                        return SizedBox(
+                          height: _hitSize,
+                          child: widget.compact
+                              ? _buildCompactTransportRow(
+                                  playFill: playFill,
+                                  playOn: playOn,
+                                  menuAccent: menuAccent,
+                                  playing: playing,
+                                  tracks: tracks,
+                                  currentSub: currentSub,
+                                  currentAudio: _player.state.track.audio,
+                                  rate: rate,
+                                  vol: vol,
+                                )
+                              : _buildFullTransportRow(
+                                  playFill: playFill,
+                                  playOn: playOn,
+                                  menuAccent: menuAccent,
+                                  playing: playing,
+                                  tracks: tracks,
+                                  currentSub: currentSub,
+                                  currentAudio: _player.state.track.audio,
+                                  rate: rate,
+                                  vol: vol,
+                                ),
+                        );
+                      },
+                    ),
+                  ],
                 ),
               ),
             ),
@@ -2464,7 +2658,6 @@ class _PlayerControlsState extends ConsumerState<PlayerControls> {
       Expanded(
         child: LayoutBuilder(builder: (ctx, c) {
           final w = c.maxWidth;
-          const tipHalf = 30.0;
           final hf = _timelineHoverFraction;
           Duration? hoverDur;
           if (hf != null) {
@@ -2479,6 +2672,49 @@ class _PlayerControlsState extends ConsumerState<PlayerControls> {
             tipDur = hoverDur;
           }
           final displayVal = displayProgress;
+          final chapterTicks = computeChapterTicks(
+            chapters: widget.chapters,
+            duration: dur,
+          );
+          final highlightRanges = computeTimelineHighlightRanges(
+            introWindow: widget.introWindow,
+            outroTrigger: widget.outroTrigger,
+            duration: dur,
+          );
+          String? tipChapterTitle;
+          String? tipPreviewUrl;
+          if (tipDur != null) {
+            tipChapterTitle = previewLabelForPosition(
+              chapters: widget.chapters,
+              introWindow: widget.introWindow,
+              outroTrigger: widget.outroTrigger,
+              position: tipDur,
+            );
+            final ch = chapterAtPosition(
+              chapters: widget.chapters,
+              position: tipDur,
+            );
+            if (ch != null) {
+              tipPreviewUrl = widget.chapterImageUrlBuilder?.call(ch);
+            }
+          }
+          final tipHasImage =
+              tipPreviewUrl != null && tipPreviewUrl.trim().isNotEmpty;
+          final tipHasTitle =
+              tipChapterTitle != null && tipChapterTitle.trim().isNotEmpty;
+          final tipEstWidth = TimelinePreviewTooltip.estimatedWidth(
+            hasImage: tipHasImage,
+            hasTitle: tipHasTitle,
+            dragging: dragging,
+          );
+          final tipTop = TimelinePreviewTooltip.topOffset(
+            hasImage: tipHasImage,
+            hasTitle: tipHasTitle,
+            dragging: dragging,
+          );
+          final trackActive = dragging || hf != null;
+          final trackHeight = trackActive ? 6.0 : 4.0;
+          final thumbDiameter = trackActive ? 14.0 : 10.0;
           return SizedBox(
             height: 28,
             child: Stack(
@@ -2488,11 +2724,12 @@ class _PlayerControlsState extends ConsumerState<PlayerControls> {
                   // Background track
                   Positioned.fill(
                     child: Center(
-                      child: Container(
-                        height: 4,
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 120),
+                        height: trackHeight,
                         decoration: BoxDecoration(
                           color: context.playerColors.progressTrack,
-                          borderRadius: BorderRadius.circular(2),
+                          borderRadius: BorderRadius.circular(trackHeight / 2),
                         ),
                       ),
                     ),
@@ -2503,31 +2740,45 @@ class _PlayerControlsState extends ConsumerState<PlayerControls> {
                       alignment: Alignment.centerLeft,
                       child: FractionallySizedBox(
                         widthFactor: displayVal.clamp(0.0, 1.0),
-                        child: Container(
-                          height: 4,
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 120),
+                          height: trackHeight,
                           decoration: BoxDecoration(
                             color: progressColor,
-                            borderRadius: BorderRadius.circular(2),
+                            borderRadius:
+                                BorderRadius.circular(trackHeight / 2),
                           ),
                         ),
                       ),
                     ),
                   ),
-                  // Thumb indicator
+                  // Chapter ticks & intro/outro highlight spans
+                  if (chapterTicks.isNotEmpty || highlightRanges.isNotEmpty)
+                    Positioned.fill(
+                      child: TimelineChapterTrackOverlay(
+                        ticks: chapterTicks,
+                        highlightRanges: highlightRanges,
+                        playedFraction: displayVal,
+                        trackHeight: trackHeight,
+                      ),
+                    ),
+                  // Thumb indicator (crisp dark rim, no fuzzy halo)
                   Positioned(
-                    left: ((displayVal * w) - 4).clamp(0.0, w - 8),
+                    left: ((displayVal * w) - thumbDiameter / 2)
+                        .clamp(0.0, math.max(0.0, w - thumbDiameter)),
                     child: IgnorePointer(
-                      child: Container(
-                        width: 8,
-                        height: 8,
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 120),
+                        width: thumbDiameter,
+                        height: thumbDiameter,
                         decoration: BoxDecoration(
-                            color: progressColor,
-                            shape: BoxShape.circle,
-                            boxShadow: [
-                              BoxShadow(
-                                  color: progressColor.withValues(alpha: 0.45),
-                                  blurRadius: 4)
-                            ]),
+                          color: context.playerColors.foreground,
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: const Color(0xCC0A0A0C),
+                            width: 1.5,
+                          ),
+                        ),
                       ),
                     ),
                   ),
@@ -2581,39 +2832,22 @@ class _PlayerControlsState extends ConsumerState<PlayerControls> {
                       child: const SizedBox.expand(),
                     ),
                   ),
-                  // Drag / hover time tooltip
+                  // Drag / hover chapter & time preview card
                   if (tipDur != null && tipFraction != null)
                     Positioned(
-                      left: (tipFraction * w - tipHalf)
-                          .clamp(4.0, w - tipHalf * 2),
-                      top: dragging ? -32 : -26,
-                      child: IgnorePointer(
-                        child: Material(
-                          color: const Color(0xE61A1A1A),
-                          borderRadius: BorderRadius.circular(6),
-                          elevation: 4,
-                          child: Padding(
-                            padding: EdgeInsets.symmetric(
-                              horizontal: dragging ? 10 : 8,
-                              vertical: dragging ? 5 : 4,
-                            ),
-                            child: Text(
-                              dragging
-                                  ? '${_fmtHms(tipDur)} / ${_fmtHms(dur)}'
-                                  : _fmtHms(tipDur),
-                              style: TextStyle(
-                                color: _foreground,
-                                fontSize: dragging ? 12.5 : 11.5,
-                                fontWeight: dragging
-                                    ? FontWeight.w600
-                                    : FontWeight.normal,
-                                fontFeatures: const [
-                                  FontFeature.tabularFigures()
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
+                      left: computeTooltipLeft(
+                        fraction: tipFraction,
+                        trackWidth: w,
+                        tooltipWidth: tipEstWidth,
+                      ),
+                      top: tipTop,
+                      child: TimelinePreviewTooltip(
+                        formattedTime: _fmtHms(tipDur),
+                        formattedDuration: _fmtHms(dur),
+                        dragging: dragging,
+                        chapterTitle: tipChapterTitle,
+                        previewImageUrl: tipPreviewUrl,
+                        imageHeaders: widget.imageHeaders,
                       ),
                     ),
                 ]),

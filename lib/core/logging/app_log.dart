@@ -49,22 +49,83 @@ class AppLog {
   /// access tokens from being written to the rotated log files.
   static const sensitiveQueryParams = {
     'api_key',
+    'apikey',
     'X-Emby-Token',
     'access_token',
+    'token',
+    'k',
+    'sign',
+    'sig',
+    'signature',
+    'ossaccesskeyid',
+    'auth_key',
+    'x-oss-security-token',
+    'expires',
   };
 
+  static final Set<String> _sensitiveQueryParamsLower =
+      sensitiveQueryParams.map((k) => k.toLowerCase()).toSet();
+
   /// Request body fields whose values are redacted from all logs (e.g. the
-  /// `Pw` field of the Emby login payload).
+  /// `Pw` field of the Emby login payload or cloud cookies).
   static const sensitiveBodyFields = {
     'Pw',
     'Password',
     'password',
     'CurrentPw',
     'NewPw',
+    'current_password',
+    'new_password',
+    'emby_password',
+    'bind_emby_password',
+    'otp_password',
+    'otp',
+    'pin',
+    'cookie',
+    'cookies',
+    'token',
+    'access_token',
+    'refresh_token',
+    'device_trust_token',
+    'api_key',
+    'apikey',
+    'app_secret',
+    'secret',
+    'authorization',
   };
 
+  static final Set<String> _sensitiveBodyFieldsLower =
+      sensitiveBodyFields.map((k) => k.toLowerCase()).toSet();
+
+  static final RegExp _sensitiveQueryTextPattern = RegExp(
+    r'([?&])(api_key|apikey|x-emby-token|access_token|token|k|sign|sig|signature|ossaccesskeyid|auth_key|x-oss-security-token|expires)=([^&\s)\],}]+)',
+    caseSensitive: false,
+  );
+
+  static final RegExp _bearerTokenPattern = RegExp(
+    r'(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}',
+    caseSensitive: false,
+  );
+
+  static final RegExp _jwtPattern = RegExp(
+    r'\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b',
+  );
+
+  static final RegExp _sensitiveHeaderTextPattern = RegExp(
+    r'((?:x-device-trust|x-emby-token|x-api-key|authorization)\s*[:=]\s*)(?:"[^"]*"|[^\s,}\]]+)',
+    caseSensitive: false,
+  );
+
+  static final RegExp _cloudCookiePattern = RegExp(
+    r'''(\b(?:UID|CID|SEID|KID|__pus|__puus)=)([^;\s"'\],}]+)''',
+  );
+
+  static final RegExp _ipv4Pattern = RegExp(
+    r'\b(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\b',
+  );
+
   /// Returns [url] with any sensitive query parameter values replaced by
-  /// `***`. Falls back to the original string if parsing fails.
+  /// `***`. Falls back to regex redaction if URI parsing fails.
   static String redactUrl(String url) {
     if (!url.contains('=')) return url;
     try {
@@ -74,7 +135,7 @@ class AppLog {
       final redacted = <String, List<String>>{};
       for (final key in uri.queryParametersAll.keys) {
         final values = uri.queryParametersAll[key]!;
-        if (sensitiveQueryParams.contains(key)) {
+        if (_sensitiveQueryParamsLower.contains(key.toLowerCase())) {
           redacted[key] = const ['***'];
           changed = true;
         } else {
@@ -84,23 +145,98 @@ class AppLog {
       if (!changed) return url;
       return uri.replace(queryParameters: redacted).toString();
     } catch (_) {
-      return url;
+      return redactText(url);
     }
   }
 
-  /// Returns a truncated string representation of [body] with sensitive
-  /// fields (e.g. `Pw`) masked as `***`.
-  static String redactBody(dynamic body, {int maxLen = 800}) {
-    String s;
-    if (body is Map) {
-      final copy = Map<String, dynamic>.from(body);
-      for (final key in sensitiveBodyFields) {
-        if (copy.containsKey(key)) copy[key] = '***';
-      }
-      s = copy.toString();
-    } else {
-      s = body.toString();
+  /// Redacts sensitive query parameter tokens, Bearer/JWT tokens, sensitive
+  /// headers, and cloud cookies embedded inside arbitrary log or exception
+  /// strings (e.g. `DioException.toString()`).
+  static String redactText(String text) {
+    if (text.isEmpty) return text;
+    var out = text;
+    if (out.contains('=')) {
+      out = out.replaceAllMapped(
+        _sensitiveQueryTextPattern,
+        (m) => '${m.group(1)}${m.group(2)}=***',
+      );
+      out = out.replaceAllMapped(
+        _cloudCookiePattern,
+        (m) => '${m.group(1)}***',
+      );
     }
+    if (out.contains(':') || out.contains('=')) {
+      out = out.replaceAllMapped(
+        _sensitiveHeaderTextPattern,
+        (m) => '${m.group(1)}***',
+      );
+    }
+    if (out.contains('Bearer') || out.contains('bearer')) {
+      out = out.replaceAllMapped(
+        _bearerTokenPattern,
+        (m) => '${m.group(1)}***',
+      );
+    }
+    if (out.contains('eyJ')) {
+      out = out.replaceAll(_jwtPattern, '***JWT***');
+    }
+    return out;
+  }
+
+  static bool _isPublicIpv4(int a, int b, int c, int d) {
+    if (a > 255 || b > 255 || c > 255 || d > 255) return false;
+    if (a == 0 || a == 10 || a == 127) return false;
+    if (a == 100 && b >= 64 && b <= 127) return false; // CGNAT / Tailscale
+    if (a == 169 && b == 254) return false; // Link-local
+    if (a == 172 && b >= 16 && b <= 31) return false; // RFC1918
+    if (a == 192 && b == 168) return false; // RFC1918
+    if (a == 192 && b == 0 && c == 2) return false; // TEST-NET-1
+    if (a == 198 && b == 51 && c == 100) return false; // TEST-NET-2
+    if (a == 203 && b == 0 && c == 113) return false; // TEST-NET-3
+    if (a >= 224) return false; // Multicast / reserved
+    return true;
+  }
+
+  /// Sanitizes diagnostic bundles before external sharing: runs [redactText]
+  /// and replaces public IPv4 server addresses with `<PUBLIC_IP>`.
+  static String redactForExport(String text) {
+    final redacted = redactText(text);
+    return redacted.replaceAllMapped(_ipv4Pattern, (m) {
+      final a = int.tryParse(m.group(1)!) ?? 999;
+      final b = int.tryParse(m.group(2)!) ?? 999;
+      final c = int.tryParse(m.group(3)!) ?? 999;
+      final d = int.tryParse(m.group(4)!) ?? 999;
+      return _isPublicIpv4(a, b, c, d) ? '<PUBLIC_IP>' : m.group(0)!;
+    });
+  }
+
+  static dynamic _redactValue(dynamic value, {int depth = 0}) {
+    if (depth > 6 || value == null) return value;
+    if (value is Map) {
+      final copy = <dynamic, dynamic>{};
+      value.forEach((k, v) {
+        final keyStr = k.toString();
+        if (_sensitiveBodyFieldsLower.contains(keyStr.toLowerCase())) {
+          copy[k] = '***';
+        } else {
+          copy[k] = _redactValue(v, depth: depth + 1);
+        }
+      });
+      return copy;
+    }
+    if (value is List) {
+      return value.map((e) => _redactValue(e, depth: depth + 1)).toList();
+    }
+    if (value is String) {
+      return redactText(value);
+    }
+    return value;
+  }
+
+  /// Returns a truncated string representation of [body] with sensitive
+  /// fields (e.g. `Pw`, `otp_password`, `token`) masked as `***`.
+  static String redactBody(dynamic body, {int maxLen = 800}) {
+    final s = redactText(_redactValue(body).toString());
     if (s.length <= maxLen) return s;
     return '${s.substring(0, maxLen)}… (${s.length} chars)';
   }
@@ -115,7 +251,9 @@ class AppLog {
     await for (final entity in dir.list()) {
       if (entity is! File) continue;
       final name = entity.uri.pathSegments.last;
-      if (name.startsWith(_filePrefix) && name.endsWith('.log')) {
+      if (name.startsWith(_filePrefix) &&
+          !name.startsWith('media_client_crash_') &&
+          name.endsWith('.log')) {
         files.add(entity);
       }
     }
@@ -137,7 +275,7 @@ class AppLog {
       throw UnsupportedError('Log export is not available on web');
     }
 
-    await _sink?.flush();
+    await _writeChain;
 
     final allFiles = await listLogFiles();
     final generatedAt = DateTime.now();
@@ -189,8 +327,9 @@ class AppLog {
     } else {
       for (final f in selectedFiles) {
         body.writeln('----- ${f.uri.pathSegments.last} -----');
-        body.write(await f.readAsString());
-        if (!body.toString().endsWith('\n')) body.writeln();
+        final content = await f.readAsString();
+        body.write(content);
+        if (content.isNotEmpty && !content.endsWith('\n')) body.writeln();
         body.writeln();
       }
     }
@@ -200,7 +339,7 @@ class AppLog {
     final out = File(
       '${tempDir.path}${Platform.pathSeparator}media_client_diag_$stamp.txt',
     );
-    await out.writeAsString('$header$body');
+    await out.writeAsString(redactForExport('$header$body'));
     return out;
   }
 
@@ -266,25 +405,29 @@ class AppLog {
     if (kIsWeb) return;
     final dir = _logDir;
     if (dir == null) return;
-    try {
-      // Flush + close current sink so the OS releases the file handle
-      // before we delete the underlying file.
-      await _sink?.flush();
-      await _sink?.close();
-    } catch (_) {}
-    _sink = null;
-    try {
-      final entities = dir.listSync();
-      for (final entity in entities) {
-        if (entity is File) {
-          try {
-            await entity.delete();
-          } catch (_) {}
+    final op = _writeChain.then((_) async {
+      try {
+        // Flush + close current sink so the OS releases the file handle
+        // before we delete the underlying file.
+        await _sink?.flush();
+        await _sink?.close();
+      } catch (_) {}
+      _sink = null;
+      _activeDate = null;
+      try {
+        await for (final entity in dir.list()) {
+          if (entity is File) {
+            try {
+              await entity.delete();
+            } catch (_) {}
+          }
         }
-      }
-    } catch (_) {}
-    // Re-open sink for the current day so subsequent writes succeed.
-    await _rotateIfNeeded();
+      } catch (_) {}
+      // Re-open sink for the current day so subsequent writes succeed.
+      await _rotateIfNeeded();
+    });
+    _writeChain = op;
+    await op;
     _writeRaw(
       '===== LOGS CLEARED ${DateTime.now().toIso8601String()} =====',
     );
@@ -306,8 +449,8 @@ class AppLog {
     Object? error,
     StackTrace? stackTrace,
   }) {
-    final buf = StringBuffer(message);
-    if (error != null) buf.write(' | error=$error');
+    final buf = StringBuffer(redactText(message));
+    if (error != null) buf.write(' | error=${redactText(error.toString())}');
     if (stackTrace != null) buf.write('\n$stackTrace');
     _write('ERROR', tag, buf.toString(), null);
   }
@@ -437,12 +580,23 @@ class AppLog {
   }) {
     final sess = LogSession.instance.sessionId;
     final tracePart = traceId == null ? '' : ' trace=$traceId';
-    final body = detail == null || detail.isEmpty
-        ? '$tag | $message'
-        : '$tag | $message | $detail';
+    final safeMessage = redactText(message);
+    final safeDetail = detail == null ? null : redactText(detail);
+    final body = safeDetail == null || safeDetail.isEmpty
+        ? '$tag | $safeMessage'
+        : '$tag | $safeMessage | $safeDetail';
     final line = '[$level] sess=$sess$tracePart $body';
     _writeRaw(line);
   }
+
+  /// Serialises file writes.
+  ///
+  /// `_writeRaw` used to spawn an independent async task per line; under a
+  /// burst (the relay logs a throughput line every 32 MB, hundreds per second
+  /// on a cached file) those interleaved on one [IOSink] and lines were lost —
+  /// which is how a `PlaybackPrewarm | hit` line could vanish and make the
+  /// prewarm look broken.
+  Future<void> _writeChain = Future<void>.value();
 
   void _writeRaw(String line) {
     final stamped = '${DateTime.now().toIso8601String()} $line';
@@ -450,13 +604,13 @@ class AppLog {
 
     if (kIsWeb || _logDir == null) return;
 
-    unawaited(() async {
+    _writeChain = _writeChain.then((_) async {
       try {
         await _rotateIfNeeded();
         _sink?.writeln(stamped);
         await _sink?.flush();
       } catch (_) {}
-    }());
+    });
   }
 
   static String _escape(String s) {

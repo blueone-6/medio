@@ -50,8 +50,27 @@ object TvHdrDisplay {
 
     fun setHdrOutputEnabled(activity: Activity, enabled: Boolean): SetHdrResult {
         val caps = queryCapabilities(activity)
+        val window = activity.window
+        if (window == null) {
+            return SetHdrResult(
+                requested = enabled,
+                applied = !enabled,
+                colorMode = "default",
+                capabilities = caps,
+                reason = "no_window",
+            )
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            return SetHdrResult(
+                requested = enabled,
+                applied = !enabled,
+                colorMode = "default",
+                capabilities = caps,
+                reason = if (enabled) "api_below_26" else null,
+            )
+        }
         if (!enabled) {
-            activity.window.colorMode = ActivityInfo.COLOR_MODE_DEFAULT
+            window.colorMode = ActivityInfo.COLOR_MODE_DEFAULT
             return SetHdrResult(
                 requested = false,
                 applied = true,
@@ -64,7 +83,7 @@ object TvHdrDisplay {
                 TAG,
                 "HDR content but display reports no HDR10 support types=${caps.supportedHdrTypeNames}",
             )
-            activity.window.colorMode = ActivityInfo.COLOR_MODE_DEFAULT
+            window.colorMode = ActivityInfo.COLOR_MODE_DEFAULT
             return SetHdrResult(
                 requested = true,
                 applied = false,
@@ -73,10 +92,10 @@ object TvHdrDisplay {
                 reason = "display_no_hdr10",
             )
         }
-        activity.window.colorMode = ActivityInfo.COLOR_MODE_HDR
-        val applied = activity.window.colorMode == ActivityInfo.COLOR_MODE_HDR
+        window.colorMode = ActivityInfo.COLOR_MODE_HDR
+        val applied = window.colorMode == ActivityInfo.COLOR_MODE_HDR
         if (!applied) {
-            Log.w(TAG, "COLOR_MODE_HDR not applied windowMode=${activity.window.colorMode}")
+            Log.w(TAG, "COLOR_MODE_HDR not applied windowMode=${window.colorMode}")
         } else {
             Log.i(
                 TAG,

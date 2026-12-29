@@ -26,8 +26,12 @@ VideoControllerConfiguration videoControllerConfiguration({
       androidAttachSurfaceAfterVideoParameters: false,
     );
   }
+  // Use `auto-safe` instead of `auto` on desktop: `auto` probes unsafe/legacy
+  // wrappers such as `av1_cuvid` / `av1_qsv`, which emit `[vd] Could not open
+  // codec.` on GPUs without AV1 hwdec (e.g. GTX 1060) and waste >1 s before
+  // mpv falls back to software decoding (`libdav1d`).
   return VideoControllerConfiguration(
-    hwdec: hardwareDecoding ? 'auto' : 'no',
+    hwdec: hardwareDecoding ? 'auto-safe' : 'no',
     enableHardwareAcceleration: hardwareDecoding,
   );
 }

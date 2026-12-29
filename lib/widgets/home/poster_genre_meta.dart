@@ -1,9 +1,10 @@
 import 'package:flutter/material.dart';
 
 import '../../models/emby/emby_media_item.dart';
+import 'home_layout.dart';
 import 'home_typography.dart';
 
-/// Poster footer: up to two genre labels (媒体类型由左上角角标展示).
+/// Poster footer: up to two genre labels (or year fallback) below clean 2:3 posters.
 class PosterGenreMeta extends StatelessWidget {
   const PosterGenreMeta({
     super.key,
@@ -19,13 +20,19 @@ class PosterGenreMeta extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final labels = item.mediaCardGenreLabels(max: maxGenres);
-    if (labels == null) return const SizedBox.shrink();
+    final text = labels ?? item.mediaCardRecommendSubtitle;
+    if (text.isEmpty) return const SizedBox.shrink();
 
     return Text(
-      labels,
+      text,
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
-      style: HomeTypography.captionXs(metaColor),
+      style: HomeTypography.cjkLabel(
+        fontSize: HomeLayout.posterSubtitleFontSize,
+        height: HomeLayout.posterSubtitleLineHeight,
+        fontWeight: FontWeight.w500,
+        color: metaColor,
+      ),
     );
   }
 }

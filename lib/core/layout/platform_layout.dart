@@ -43,8 +43,11 @@ void setAndroidTvDetected(bool value) {
   _androidTvDetected = value;
 }
 
-/// 当前是否运行在 Android TV 上。
-bool get isAndroidTv => isAndroidMobileUi && _androidTvDetected;
+/// 调试/盲审专用编译开关（`--dart-define=FORCE_TV_UI=true`），默认严格关闭。
+const bool _kForceTvUi = bool.fromEnvironment('FORCE_TV_UI');
+
+/// 当前是否运行在 Android TV 上（或显式启用 TV UI 预览开关）。
+bool get isAndroidTv => _kForceTvUi || (isAndroidMobileUi && _androidTvDetected);
 
 /// Material 3 窗口尺寸类（按宽度）。
 enum WindowSizeClass {

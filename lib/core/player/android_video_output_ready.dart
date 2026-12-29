@@ -154,6 +154,7 @@ VoidCallback? installAndroidResumeSurfaceGuard({
   }
 
   controller.platform.future.then((platform) async {
+    if (handled) return;
     if (platform is! AndroidVideoController) return;
 
     int? lastWid = platform.wid.value;

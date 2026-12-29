@@ -34,36 +34,50 @@ class _PcHoverPlayButtonState extends State<PcHoverPlayButton> {
     final duration = AppMotion.effectiveDuration(context, AppMotion.slow);
     final motion = AppMotion.animationsEnabled(context);
 
-    return AnimatedOpacity(
-      opacity: widget.visible ? 1 : 0,
-      duration: duration,
-      child: AnimatedScale(
-        scale: motion ? (widget.visible ? 1 : 0.9) : 1,
-        duration: duration,
-        child: MouseRegion(
-          onEnter: (_) => setState(() => _buttonHovered = true),
-          onExit: (_) => setState(() => _buttonHovered = false),
-          child: posterPlayControlShell(
-            Material(
-              color: filled
-                  ? colors.playAction
-                  : HomeGlassTokens.playControlFill(cs),
-              shape: CircleBorder(
-                side: BorderSide(color: HomeGlassTokens.playControlBorder(cs)),
-              ),
-              clipBehavior: Clip.antiAlias,
-              child: InkWell(
-                onTap: widget.onTap,
-                customBorder: const CircleBorder(),
-                child: SizedBox(
-                  width: size,
-                  height: size,
-                  child: Icon(
-                    Icons.play_arrow_rounded,
+    return IgnorePointer(
+      ignoring: !widget.visible,
+      child: ExcludeFocus(
+        excluding: !widget.visible,
+        child: ExcludeSemantics(
+          excluding: !widget.visible,
+          child: AnimatedOpacity(
+            opacity: widget.visible ? 1 : 0,
+            duration: duration,
+            child: AnimatedScale(
+              scale: motion ? (widget.visible ? 1 : 0.9) : 1,
+              duration: duration,
+              child: MouseRegion(
+                onEnter: (_) => setState(() => _buttonHovered = true),
+                onExit: (_) => setState(() => _buttonHovered = false),
+                child: posterPlayControlShell(
+                  Material(
                     color: filled
-                        ? colors.onPlayAction
-                        : HomeGlassTokens.playControlIcon(cs, filled: false),
-                    size: size * 0.55,
+                        ? colors.playAction
+                        : HomeGlassTokens.playControlFill(cs),
+                    shape: CircleBorder(
+                      side: BorderSide(
+                        color: HomeGlassTokens.playControlBorder(cs),
+                      ),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: InkWell(
+                      onTap: widget.onTap,
+                      customBorder: const CircleBorder(),
+                      child: SizedBox(
+                        width: size,
+                        height: size,
+                        child: Icon(
+                          Icons.play_arrow_rounded,
+                          color: filled
+                              ? colors.onPlayAction
+                              : HomeGlassTokens.playControlIcon(
+                                  cs,
+                                  filled: false,
+                                ),
+                          size: size * 0.55,
+                        ),
+                      ),
+                    ),
                   ),
                 ),
               ),

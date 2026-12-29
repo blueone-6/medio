@@ -2,6 +2,7 @@ package com.example.media_client.tv_exo
 
 import android.app.Activity
 import android.content.Context
+import android.media.MediaCodecList
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -25,11 +26,13 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.text.Cue
 import androidx.media3.common.text.CueGroup
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.ForwardingAudioSink
@@ -91,6 +94,18 @@ class TvExoPlayerBridge(
     private var seekPending = false
     private var resyncScheduled = false
 
+    // ── Start / seek latency instrumentation ──
+    //
+    // Dart cannot see the native first frame: its "loading" overlay is driven by
+    // position echoes, which lag by up to one position-event interval. Emitting
+    // the renderer's own timestamps is what makes "tap → picture" and "seek →
+    // picture" measurable instead of estimated.
+    private var prepareStartedAtMs = 0L
+    private var firstFrameReported = false
+    private var seekRequestedAtMs = C.TIME_UNSET
+    private var seekRequestedFromMs = -1L
+    private var seekRequestedTargetMs = -1L
+
     private val avResyncRunnable = Runnable {
         resyncScheduled = false
         val p = player ?: return@Runnable
@@ -100,8 +115,11 @@ class TvExoPlayerBridge(
         if (pos <= 0) return@Runnable
         // A seek to the position the player already reports is a no-op in
         // ExoPlayerImplInternal, so nudge by 1 ms to force the renderer flush.
+        // Force EXACT so user seeks using CLOSEST_SYNC never make resync jump
+        // to a distant keyframe.
         Log.i(TAG, "av_resync seek pos=$pos")
         seekPending = true
+        p.setSeekParameters(SeekParameters.EXACT)
         p.seekTo(pos + 1)
     }
 
@@ -133,7 +151,7 @@ class TvExoPlayerBridge(
             val base = super.getCurrentPositionUs(sourceEnded)
             val offset = audioDelayUs
             if (base == C.TIME_UNSET || offset == 0L) return base
-            return base + offset
+            return (base + offset).coerceAtLeast(0L)
         }
     }
 
@@ -200,6 +218,13 @@ class TvExoPlayerBridge(
     /** Custom subtitle surface for the delayed muxed path; PlayerView's own is hidden. */
     private var delaySubtitleView: SubtitleView? = null
 
+    /** Persisted subtitle appearance tuning synced from Flutter. */
+    private var subtitleOutlineWidth = 2.0f
+    private var subtitleShadowOpacity = 0.75f
+    private var subtitleBackgroundOpacity = 0.0f
+    private var subtitleBottomOffsetDp = 0.0f
+    private var subtitleBold = false
+
     /**
      * Keeps [applySubtitleLayout] in sync with the *actual* view size.
      *
@@ -230,7 +255,12 @@ class TvExoPlayerBridge(
         hdrContent: Boolean,
         disableText: Boolean,
     ): DefaultTrackSelector.Parameters {
-        return trackSelector.buildUponParameters()
+        // Based on a *fresh* selector's defaults: the parameters are absolute
+        // (tunneling / ignored flags / disabled text), and the player that will
+        // own them gets its own selector (see buildPlayer) — sharing one
+        // selector across player rebuilds raced with the old player's async
+        // release and threw "TrackSelector already initialized".
+        return DefaultTrackSelector.Parameters.getDefaults(context).buildUpon()
             // No max-video-size cap: 4K direct play is the design intent
             // (hardware decode via ExoPlayer); a 1080p cap silently degraded
             // every 4K source on TV.
@@ -245,7 +275,8 @@ class TvExoPlayerBridge(
             .build()
     }
 
-    private val trackSelector = DefaultTrackSelector(context)
+    /** Selector of the *current* player; replaced on every rebuild. */
+    private var trackSelector = DefaultTrackSelector(context)
 
     /**
      * Buffering for high-bitrate remuxes, shared by TV and phone.
@@ -261,17 +292,37 @@ class TvExoPlayerBridge(
      * The pool is only grown as the buffer actually fills, so a device that
      * never reaches these numbers does not pay for them.
      */
-    private fun buildLoadControl(): DefaultLoadControl =
-        DefaultLoadControl.Builder()
+    private fun buildLoadControl(): DefaultLoadControl {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+        val memInfo = android.app.ActivityManager.MemoryInfo()
+        am?.getMemoryInfo(memInfo)
+        val totalMb = memInfo.totalMem / (1024L * 1024L)
+        val lowRam = (am?.isLowRamDevice == true) || (totalMb in 1..3072)
+        val maxBufferMs = if (lowRam) 60_000 else 90_000
+        val targetBufferBytes =
+            if (lowRam) 128 * 1024 * 1024 else 320 * 1024 * 1024
+        val backBufferMs = if (lowRam) 15_000 else 30_000
+        Log.i(
+            TAG,
+            "loadControl totalMem=${totalMb}MB lowRam=$lowRam " +
+                "targetBytes=${targetBufferBytes / (1024 * 1024)}MB maxBuf=${maxBufferMs}ms",
+        )
+        return DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 30_000,
-                90_000,
-                2_500,
-                5_000,
+                maxBufferMs,
+                // Start / resume after a seek as soon as ~500 ms is buffered
+                // instead of ExoPlayer's 2.5 s default.
+                BUFFER_FOR_PLAYBACK_MS,
+                // Rebuffers recover in ~2 s rather than 5 s.
+                BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
             )
-            .setTargetBufferBytes(320 * 1024 * 1024)
+            .setTargetBufferBytes(targetBufferBytes)
             .setPrioritizeTimeOverSizeThresholds(true)
+            // Keep already-played media so small rewinds stay in memory.
+            .setBackBuffer(backBufferMs, true)
             .build()
+    }
 
     private val analyticsListener = object : AnalyticsListener {
         override fun onAudioInputFormatChanged(
@@ -440,11 +491,87 @@ class TvExoPlayerBridge(
         }
 
         override fun onRenderedFirstFrame() {
-            Log.i(TAG, "onRenderedFirstFrame")
+            val now = SystemClock.elapsedRealtime()
+            val seekMs = if (seekRequestedAtMs != C.TIME_UNSET) now - seekRequestedAtMs else -1L
+            Log.i(TAG, "onRenderedFirstFrame sincePrepare=${now - prepareStartedAtMs}ms seek=$seekMs")
+            if (seekRequestedAtMs != C.TIME_UNSET) {
+                // A seek is followed by a renderer flush, so the first rendered
+                // frame after it is exactly "the user can see the new position".
+                emit(
+                    mapOf(
+                        "event" to "seek_landed",
+                        "elapsedMs" to seekMs,
+                        "fromMs" to seekRequestedFromMs,
+                        "requestedMs" to seekRequestedTargetMs,
+                        "positionMs" to (player?.currentPosition?.coerceAtLeast(0) ?: 0L),
+                    ),
+                )
+                seekRequestedAtMs = C.TIME_UNSET
+            } else if (!firstFrameReported) {
+                firstFrameReported = true
+                emit(
+                    mapOf(
+                        "event" to "first_frame",
+                        "elapsedMs" to (now - prepareStartedAtMs),
+                        "positionMs" to (player?.currentPosition?.coerceAtLeast(0) ?: 0L),
+                    ),
+                )
+            }
         }
 
         override fun onVideoSizeChanged(videoSize: VideoSize) {
+            Log.i(TAG, "video size ${videoSize.width}x${videoSize.height}")
             applySubtitleLayout()
+        }
+
+        /**
+         * Detects a video track that no renderer can decode.
+         *
+         * media3 silently drops an unsupported video track and keeps playing
+         * audio — the player state still says READY/playing, so Flutter's
+         * loading mask drops and the user sees an endless black frame with
+         * sound. The common case is Dolby Vision Profile 5 on a device whose
+         * MediaCodec list has no `video/dolby-vision` decoder. Reporting it
+         * lets the UI explain the limitation instead of pretending to play.
+         */
+        override fun onTracksChanged(tracks: Tracks) {
+            var videoGroups = 0
+            var anySupported = false
+            var codecDesc = ""
+            for (group in tracks.groups) {
+                if (group.type != C.TRACK_TYPE_VIDEO) continue
+                videoGroups++
+                for (i in 0 until group.length) {
+                    val format = group.getTrackFormat(i)
+                    val supported = group.isTrackSupported(i)
+                    val selected = group.isTrackSelected(i)
+                    Log.i(
+                        TAG,
+                        "video track mime=${format.sampleMimeType} codecs=${format.codecs} " +
+                            "supported=$supported selected=$selected",
+                    )
+                    val firstSupported = supported && !anySupported
+                    if (supported) anySupported = true
+                    val desc = "${format.sampleMimeType ?: "video"}/${format.codecs ?: ""}"
+                    if (selected || codecDesc.isEmpty() || firstSupported) {
+                        codecDesc = desc
+                    }
+                }
+            }
+            Log.i(
+                TAG,
+                "tracks changed videoGroups=$videoGroups videoSupported=$anySupported",
+            )
+            if (videoGroups > 0 && !anySupported) {
+                Log.w(TAG, "no supported video decoder for this source ($codecDesc)")
+                emit(
+                    mapOf(
+                        "event" to "video_unsupported",
+                        "codec" to codecDesc,
+                        "reason" to "no_supported_decoder",
+                    ),
+                )
+            }
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -579,7 +706,14 @@ class TvExoPlayerBridge(
         eventSink = sink
     }
 
+    private var watchedSurfaceHolder: android.view.SurfaceHolder? = null
+    private var watchedSurfaceCallback: android.view.SurfaceHolder.Callback? = null
+
     fun attachPlayerView(view: PlayerView) {
+        val prev = playerView
+        if (prev != null && prev !== view) {
+            detachPlayerView(prev)
+        }
         playerView = view
         player?.let { view.player = it }
         view.resizeMode = resizeMode
@@ -625,9 +759,10 @@ class TvExoPlayerBridge(
 
     /** Logs the SurfaceView lifecycle so a lost video surface is visible. */
     private fun watchSurface(view: PlayerView) {
+        unwatchSurface()
         val surfaceView = view.videoSurfaceView as? android.view.SurfaceView ?: return
         val holder = surfaceView.holder ?: return
-        holder.addCallback(object : android.view.SurfaceHolder.Callback {
+        val cb = object : android.view.SurfaceHolder.Callback {
             override fun surfaceCreated(h: android.view.SurfaceHolder) {
                 Log.i(TAG, "surfaceCreated valid=${h.surface.isValid}")
             }
@@ -644,18 +779,32 @@ class TvExoPlayerBridge(
             override fun surfaceDestroyed(h: android.view.SurfaceHolder) {
                 Log.i(TAG, "surfaceDestroyed")
             }
-        })
+        }
+        holder.addCallback(cb)
+        watchedSurfaceHolder = holder
+        watchedSurfaceCallback = cb
+    }
+
+    private fun unwatchSurface() {
+        val cb = watchedSurfaceCallback
+        val holder = watchedSurfaceHolder
+        if (cb != null && holder != null) {
+            holder.removeCallback(cb)
+        }
+        watchedSurfaceCallback = null
+        watchedSurfaceHolder = null
     }
 
     fun detachPlayerView(view: PlayerView) {
+        view.removeOnLayoutChangeListener(subtitleLayoutListener)
+        view.keepScreenOn = false
+        view.player = null
         if (playerView === view) {
-            view.removeOnLayoutChangeListener(subtitleLayoutListener)
+            unwatchSurface()
             delaySubtitleView?.let { custom ->
                 view.removeView(custom)
             }
             delaySubtitleView = null
-            view.keepScreenOn = false
-            view.player = null
             playerView = null
             Log.i(TAG, "view detached playerView=${view.hashCode()}")
         }
@@ -675,16 +824,7 @@ class TvExoPlayerBridge(
         // Match the Flutter overlay (white text + drop shadow, no background).
         // Left unset, media3 paints text cues with the *system* caption style,
         // which on this device is white-on-black — an unexpected black box.
-        custom.setStyle(
-            CaptionStyleCompat(
-                android.graphics.Color.WHITE,
-                android.graphics.Color.TRANSPARENT,
-                android.graphics.Color.TRANSPARENT,
-                CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
-                android.graphics.Color.BLACK,
-                null,
-            ),
-        )
+        custom.setStyle(buildCaptionStyle())
         // The style above is authoritative; embedded ASS/SSA looks are not part
         // of the app's caption design and only widen the gap to the overlay.
         custom.setApplyEmbeddedStyles(false)
@@ -725,9 +865,54 @@ class TvExoPlayerBridge(
      * padding and view size on every draw, so the [View.setPadding] applied
      * here takes effect on the next frame without re-sending cues.
      */
+    private fun buildCaptionStyle(): CaptionStyleCompat {
+        val bgAlpha = (subtitleBackgroundOpacity.coerceIn(0f, 0.85f) * 255f).toInt()
+        val bgColor = if (bgAlpha > 4) {
+            android.graphics.Color.argb(bgAlpha, 0, 0, 0)
+        } else {
+            android.graphics.Color.TRANSPARENT
+        }
+        val edgeType = when {
+            subtitleOutlineWidth > 0.05f -> CaptionStyleCompat.EDGE_TYPE_OUTLINE
+            subtitleShadowOpacity > 0.02f -> CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW
+            else -> CaptionStyleCompat.EDGE_TYPE_NONE
+        }
+        val typeface = if (subtitleBold) {
+            android.graphics.Typeface.DEFAULT_BOLD
+        } else {
+            null
+        }
+        return CaptionStyleCompat(
+            android.graphics.Color.WHITE,
+            bgColor,
+            android.graphics.Color.TRANSPARENT,
+            edgeType,
+            android.graphics.Color.BLACK,
+            typeface,
+        )
+    }
+
     private fun applySubtitleLayout() {
         val view = playerView ?: return
+        val style = buildCaptionStyle()
+        val density = view.resources.displayMetrics.density
+
+        // Also style PlayerView's built-in SubtitleView (used on Android TV).
+        view.subtitleView?.let { tvSub ->
+            tvSub.setStyle(style)
+            tvSub.setApplyEmbeddedStyles(false)
+            tvSub.setApplyEmbeddedFontSizes(false)
+            tvSub.setFractionalTextSize(
+                (SUBTITLE_HEIGHT_FRACTION * subtitleFontScale).coerceIn(0.008f, 0.12f),
+            )
+            val viewH = view.height.toFloat().coerceAtLeast(1f)
+            val tvMarginPx =
+                (SUBTITLE_BOTTOM_MARGIN_DP + subtitleBottomOffsetDp).coerceAtLeast(4f) * density
+            tvSub.setBottomPaddingFraction((tvMarginPx / viewH).coerceIn(0.01f, 0.45f))
+        }
+
         val sub = delaySubtitleView ?: return
+        sub.setStyle(style)
         val viewH = view.height.toFloat()
         val viewW = view.width.toFloat()
         if (viewH <= 0f || viewW <= 0f) return
@@ -747,10 +932,29 @@ class TvExoPlayerBridge(
         sub.setFractionalTextSize(
             (SUBTITLE_HEIGHT_FRACTION * subtitleFontScale).coerceIn(0.008f, 0.12f),
         )
-        val marginPx = SUBTITLE_BOTTOM_MARGIN_DP * view.resources.displayMetrics.density
+        val marginPx =
+            (SUBTITLE_BOTTOM_MARGIN_DP + subtitleBottomOffsetDp).coerceAtLeast(4f) * density
         sub.setBottomPaddingFraction(
-            (marginPx / displayedH.coerceAtLeast(1f)).coerceIn(0f, 0.2f),
+            (marginPx / displayedH.coerceAtLeast(1f)).coerceIn(0.01f, 0.45f),
         )
+    }
+
+    /** Updates native subtitle appearance (stroke, shadow, strip, offset, scale). */
+    fun setSubtitleStyle(
+        outlineWidth: Float,
+        shadowOpacity: Float,
+        backgroundOpacity: Float,
+        bottomOffsetDp: Float,
+        bold: Boolean,
+        fontScale: Float,
+    ) {
+        subtitleOutlineWidth = outlineWidth.coerceIn(0f, 4f)
+        subtitleShadowOpacity = shadowOpacity.coerceIn(0f, 1f)
+        subtitleBackgroundOpacity = backgroundOpacity.coerceIn(0f, 0.85f)
+        subtitleBottomOffsetDp = bottomOffsetDp.coerceIn(-40f, 140f)
+        subtitleBold = bold
+        subtitleFontScale = fontScale.coerceIn(0.3f, 3f)
+        applySubtitleLayout()
     }
 
     /** Scales native (muxed) subtitle text: the user's 字幕字号 / 42. */
@@ -799,9 +1003,16 @@ class TvExoPlayerBridge(
         playerView?.keepScreenOn = keep
     }
 
-    private fun buildPlayer(httpFactory: DefaultHttpDataSource.Factory): ExoPlayer {
+    private fun buildPlayer(
+        httpFactory: DefaultHttpDataSource.Factory,
+        selectorParameters: DefaultTrackSelector.Parameters,
+    ): ExoPlayer {
+        val dataSourceFactory = DefaultDataSource.Factory(
+            context,
+            LoggingDataSourceFactory(httpFactory),
+        )
         val mediaSourceFactory = DefaultMediaSourceFactory(context)
-            .setDataSourceFactory(LoggingDataSourceFactory(httpFactory))
+            .setDataSourceFactory(dataSourceFactory)
         // media3 ships no software audio decoders, and this device's platform
         // codec list has AC3/EAC3 commented out, so Dolby remuxes would play
         // silently. `libffmpegJNI.so` (see THIRD_PARTY_NOTICES.md) supplies
@@ -810,9 +1021,17 @@ class TvExoPlayerBridge(
         // else; when the library is missing (other ABIs) media3 logs and falls
         // back exactly as before.
         val renderersFactory = buildRenderersFactory()
+        // A selector belongs to exactly one player: reusing the previous one
+        // while its player is still releasing on the playback thread makes
+        // `TrackSelector.init` throw ("already initialized"), which surfaced as
+        // a failed bootstrap on the second episode of a session.
+        val selector = DefaultTrackSelector(context).apply {
+            parameters = selectorParameters
+        }
+        trackSelector = selector
         val builder = ExoPlayer.Builder(context, renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
-            .setTrackSelector(trackSelector)
+            .setTrackSelector(selector)
             .setLoadControl(buildLoadControl())
         if (handleAudioFocus) {
             builder.setAudioAttributes(
@@ -844,7 +1063,7 @@ class TvExoPlayerBridge(
     private fun applyHdrOutput(isHdrContent: Boolean, videoRange: String?): TvHdrDisplay.SetHdrResult? {
         val activity = activityProvider() ?: return null
         val result = TvHdrDisplay.setHdrOutputEnabled(activity, isHdrContent)
-        hdrOutputActive = result.applied
+        hdrOutputActive = isHdrContent && result.applied
         val logMap = TvHdrDisplay.toLogMap(result, isHdrContent, videoRange)
         Log.i(TAG, "hdr_output $logMap")
         emit(mapOf("event" to "hdr_output" ) + logMap)
@@ -888,6 +1107,9 @@ class TvExoPlayerBridge(
         lastPlaybackState = Player.STATE_IDLE
         cueHistory.clear()
         delaySubtitleView?.setCues(emptyList())
+        prepareStartedAtMs = SystemClock.elapsedRealtime()
+        firstFrameReported = false
+        seekRequestedAtMs = C.TIME_UNSET
 
         this.positionEventIntervalMs = positionEventIntervalMs.coerceIn(100L, 5000L)
         this.handleAudioFocus = handleAudioFocus
@@ -898,18 +1120,24 @@ class TvExoPlayerBridge(
             .setConnectTimeoutMs(15_000)
             .setReadTimeoutMs(30_000)
         if (!headers.isNullOrEmpty()) {
+            val ua = headers.entries.firstOrNull {
+                it.key.equals("User-Agent", ignoreCase = true)
+            }?.value?.trim()
+            if (!ua.isNullOrEmpty()) {
+                httpFactory.setUserAgent(ua)
+            }
             httpFactory.setDefaultRequestProperties(headers)
         }
 
         // Phone starts with text tracks off; Dart re-enables + overrides once
         // the preference (external overlay vs muxed track) is applied.
-        trackSelector.parameters = tvTrackSelectorParameters(
+        val selectorParameters = tvTrackSelectorParameters(
             isHdrContent,
             disableText = customSubtitleRendering,
         )
         applyHdrOutput(isHdrContent, videoRange)
 
-        val p = buildPlayer(httpFactory)
+        val p = buildPlayer(httpFactory, selectorParameters)
         player = p
 
         val builder = MediaItem.Builder().setUri(Uri.parse(url))
@@ -954,10 +1182,17 @@ class TvExoPlayerBridge(
         if (!ownsSession(sessionId)) return stale("seekTo", sessionId)
         Log.i(TAG, "seekTo $positionMs (from ${player?.currentPosition ?: -1})")
         seekPending = true
+        seekRequestedFromMs = player?.currentPosition ?: -1L
+        seekRequestedTargetMs = positionMs
+        seekRequestedAtMs = SystemClock.elapsedRealtime()
+        // Snap user seeks to the nearest IDR keyframe so 4K HEVC seeks don't
+        // burn 300-800 ms decoding discarded GOP frames before the target ms.
+        player?.setSeekParameters(SeekParameters.CLOSEST_SYNC)
         player?.seekTo(positionMs.coerceAtLeast(0))
     }
 
-    fun setPlaybackSpeed(speed: Double) {
+    fun setPlaybackSpeed(speed: Double, sessionId: Int = 0) {
+        if (!ownsSession(sessionId)) return stale("setPlaybackSpeed", sessionId)
         player?.setPlaybackSpeed(speed.toFloat().coerceIn(0.25f, 2.0f))
     }
 
@@ -1074,6 +1309,47 @@ class TvExoPlayerBridge(
             MimeTypes.AUDIO_TRUEHD -> "TrueHD"
             else -> format.sampleMimeType?.substringAfter('/')?.uppercase() ?: "未知音轨"
         }
+
+    /**
+     * Video decoders this device actually exposes to apps.
+     *
+     * Dolby Vision Profile 5 has no backward-compatible base layer, so a device
+     * without `video/dolby-vision` can only ever play its audio. Media3 drops
+     * the track and reports nothing, hence this capability probe lets the UI
+     * explain the limitation before opening the stream.
+     */
+    fun getVideoDecoderCapabilities(): Map<String, Any?> {
+        val videoMimes = mutableSetOf<String>()
+        val dvDecoders = mutableListOf<String>()
+        try {
+            for (info in MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos) {
+                if (info.isEncoder) continue
+                for (type in info.supportedTypes) {
+                    if (!type.startsWith("video/")) continue
+                    videoMimes.add(type)
+                    if (type == MimeTypes.VIDEO_DOLBY_VISION) dvDecoders.add(info.name)
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "getVideoDecoderCapabilities failed: $e")
+            return mapOf(
+                "supported" to false,
+                "dolbyVision" to false,
+                "videoMimes" to emptyList<String>(),
+            )
+        }
+        Log.i(
+            TAG,
+            "video decoder capabilities dolbyVision=${dvDecoders.isNotEmpty()} " +
+                "decoders=$dvDecoders mimes=${videoMimes.size}",
+        )
+        return mapOf(
+            "supported" to true,
+            "dolbyVision" to dvDecoders.isNotEmpty(),
+            "dolbyVisionDecoders" to dvDecoders,
+            "videoMimes" to videoMimes.toList(),
+        )
+    }
 
     fun getTracks(): Map<String, Any?> {
         val p = player
@@ -1236,6 +1512,14 @@ class TvExoPlayerBridge(
         cueHistory.clear()
     }
 
+    /** Full teardown when the Flutter engine detaches. */
+    fun disposeAll() {
+        mainHandler.removeCallbacksAndMessages(null)
+        playerView?.let { detachPlayerView(it) }
+        dispose(0)
+        eventSink = null
+    }
+
     private fun detachPhoneExtras() {
         stopDelayTicker()
         val view = delaySubtitleView
@@ -1319,6 +1603,18 @@ class TvExoPlayerBridge(
 
         /** Rebuffers at least this long are re-synced even without an underrun. */
         private const val RESYNC_MIN_STALL_MS = 1_500L
+
+        /**
+         * Buffer needed before playback starts (first frame / after a seek).
+         * ExoPlayer's default is 2 500 ms; 500 ms gets the picture up while the
+         * relay is still delivering the same block, and the 90 s forward buffer
+         * covers the steady state. Measured on a phone: a seek's landing time is
+         * dominated by this pre-roll at ~10 Mbps per connection.
+         */
+        private const val BUFFER_FOR_PLAYBACK_MS = 500
+
+        /** Buffer needed to resume after a rebuffer. Default is 5 000 ms. */
+        private const val BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 2_000
 
         /** Delay between READY and the re-sync flush, so playout has resumed. */
         private const val RESYNC_SETTLE_MS = 500L

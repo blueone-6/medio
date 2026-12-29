@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../core/layout/platform_layout.dart';
 import '../../core/theme/app_spacing.dart';
+import '../../integrations/mp_facade.dart';
 import '../../models/emby/emby_media_item.dart';
 import '../../providers/settings_provider.dart';
 import '../../utils/user_facing_error.dart';
@@ -30,8 +31,10 @@ class PaginatedMediaBrowse extends ConsumerStatefulWidget {
     this.searchTerm,
     this.sortBy,
     this.sortOrder,
+    this.filters,
     this.allItems,
     this.onBrowseIntoFolder,
+    this.onItemFocused,
     this.onCountsChanged,
     this.onClearSearch,
     this.tv = false,
@@ -39,6 +42,8 @@ class PaginatedMediaBrowse extends ConsumerStatefulWidget {
     this.paddingTop,
     this.tvAutofocusFirst = true,
     this.refreshToken = 0,
+    this.crossAxisCount,
+    this.gridSpacing,
   });
 
   /// 为 null 时查询全部媒体库（不传 ParentId）。
@@ -47,10 +52,12 @@ class PaginatedMediaBrowse extends ConsumerStatefulWidget {
   final String? searchTerm;
   final String? sortBy;
   final String? sortOrder;
+  final String? filters;
 
   /// 宿主合成的条目（如「所有媒体库」入口）；非空时不发请求。
   final List<EmbyMediaItem>? allItems;
   final void Function(EmbyMediaItem folder)? onBrowseIntoFolder;
+  final ValueChanged<EmbyMediaItem>? onItemFocused;
 
   /// 每次成功加载后回调，供页头显示真实计数。
   final ValueChanged<MediaBrowseCounts>? onCountsChanged;
@@ -70,6 +77,12 @@ class PaginatedMediaBrowse extends ConsumerStatefulWidget {
 
   /// 宿主下拉刷新时自增；变化即重新拉取第一页（保留旧内容直到新结果返回）。
   final int refreshToken;
+
+  /// 手机影视页强制三列；为空时按最小瓦片宽度自动计算。
+  final int? crossAxisCount;
+
+  /// 手机影视页用 10dp 间距提高密度；为空时沿用 18dp。
+  final double? gridSpacing;
 
   static const phonePageSize = 60;
   static const tvPageSize = 96;
@@ -131,6 +144,7 @@ class PaginatedMediaBrowseState extends ConsumerState<PaginatedMediaBrowse> {
         oldWidget.searchTerm != widget.searchTerm ||
         oldWidget.sortBy != widget.sortBy ||
         oldWidget.sortOrder != widget.sortOrder ||
+        oldWidget.filters != widget.filters ||
         oldWidget.allItems != widget.allItems) {
       final synthetic = widget.allItems;
       if (synthetic != null) {
@@ -199,6 +213,7 @@ class PaginatedMediaBrowseState extends ConsumerState<PaginatedMediaBrowse> {
             recursive: _filtered || _searching,
             sortBy: widget.sortBy,
             sortOrder: widget.sortOrder,
+            filters: widget.filters,
             searchTerm: _searching ? widget.searchTerm!.trim() : null,
           );
       if (!mounted || seq != _seq) return;
@@ -283,20 +298,24 @@ class PaginatedMediaBrowseState extends ConsumerState<PaginatedMediaBrowse> {
       autofocusFirst: widget.tvAutofocusFirst,
       onNearEnd: _maybeLoadMore,
       onBrowseIntoFolder: widget.onBrowseIntoFolder,
+      onItemFocused: widget.onItemFocused,
     );
   }
 
   Widget _buildGrid(BuildContext context, {required bool pcStyle}) {
     return LayoutBuilder(
       builder: (context, constraints) {
+        final spacing = widget.gridSpacing ?? HomeLayout.gridGap;
         final metrics = resolveMediaGridMetrics(
           context,
           availableWidth: constraints.maxWidth,
-          crossAxisCount: pcStyle ? HomeLayout.pcRecommendColumns : null,
+          crossAxisCount:
+              pcStyle ? HomeLayout.pcRecommendColumns : widget.crossAxisCount,
           homeRecommendStyle: true,
           pcRecommendStyle: pcStyle,
           maxContentWidth: pcStyle ? HomeLayout.pcContentMaxWidth : null,
           horizontalPadding: widget.horizontalPadding,
+          spacing: spacing,
         );
         final pad = metrics.horizontalPadding;
         Widget cardBuilder(BuildContext context, int index) {
@@ -315,9 +334,11 @@ class PaginatedMediaBrowseState extends ConsumerState<PaginatedMediaBrowse> {
             itemBuilder: cardBuilder,
             homeRecommendStyle: true,
             pcRecommendStyle: pcStyle,
-            crossAxisCount: pcStyle ? HomeLayout.pcRecommendColumns : null,
+            crossAxisCount:
+                pcStyle ? HomeLayout.pcRecommendColumns : widget.crossAxisCount,
             maxContentWidth: pcStyle ? HomeLayout.pcContentMaxWidth : null,
             horizontalPadding: widget.horizontalPadding,
+            spacing: spacing,
             paddingTop: widget.paddingTop ?? AppSpacing.md,
             centerSingleRow: true,
           );
@@ -326,43 +347,47 @@ class PaginatedMediaBrowseState extends ConsumerState<PaginatedMediaBrowse> {
           alignment: Alignment.topCenter,
           child: SizedBox(
             width: metrics.contentWidth,
-            child: CustomScrollView(
-              controller: _scroll,
-              slivers: [
-                if (_error != null)
+            child: RefreshIndicator(
+              onRefresh: refresh,
+              child: CustomScrollView(
+                controller: _scroll,
+                physics: const AlwaysScrollableScrollPhysics(),
+                slivers: [
+                  if (_error != null)
+                    SliverToBoxAdapter(
+                      child: _StaleErrorBar(onRetry: () => refresh()),
+                    ),
+                  SliverPadding(
+                    padding: EdgeInsets.fromLTRB(
+                      pad,
+                      widget.paddingTop ?? AppSpacing.md,
+                      pad,
+                      0,
+                    ),
+                    sliver: SliverGrid(
+                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: metrics.columns,
+                        childAspectRatio: metrics.tileWidth / metrics.tileHeight,
+                        crossAxisSpacing: metrics.spacing,
+                        mainAxisSpacing: metrics.spacing,
+                      ),
+                      delegate: SliverChildBuilderDelegate(
+                        cardBuilder,
+                        childCount: _items.length,
+                      ),
+                    ),
+                  ),
                   SliverToBoxAdapter(
-                    child: _StaleErrorBar(onRetry: () => refresh()),
-                  ),
-                SliverPadding(
-                  padding: EdgeInsets.fromLTRB(
-                    pad,
-                    widget.paddingTop ?? AppSpacing.md,
-                    pad,
-                    0,
-                  ),
-                  sliver: SliverGrid(
-                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                      crossAxisCount: metrics.columns,
-                      childAspectRatio: metrics.tileWidth / metrics.tileHeight,
-                      crossAxisSpacing: metrics.spacing,
-                      mainAxisSpacing: metrics.spacing,
-                    ),
-                    delegate: SliverChildBuilderDelegate(
-                      cardBuilder,
-                      childCount: _items.length,
+                    child: _BrowseFooter(
+                      visible: _items.length,
+                      total: _total,
+                      loadingMore: _loadingMore,
+                      hasMore: _hasMore,
+                      onLoadMore: _maybeLoadMore,
                     ),
                   ),
-                ),
-                SliverToBoxAdapter(
-                  child: _BrowseFooter(
-                    visible: _items.length,
-                    total: _total,
-                    loadingMore: _loadingMore,
-                    hasMore: _hasMore,
-                    onLoadMore: _maybeLoadMore,
-                  ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         );
@@ -375,9 +400,11 @@ class PaginatedMediaBrowseState extends ConsumerState<PaginatedMediaBrowse> {
     return MediaGridSkeleton(
       homeRecommendStyle: true,
       pcRecommendStyle: pcStyle,
-      crossAxisCount: pcStyle ? HomeLayout.pcRecommendColumns : null,
+      crossAxisCount:
+          pcStyle ? HomeLayout.pcRecommendColumns : widget.crossAxisCount,
       maxContentWidth: pcStyle ? HomeLayout.pcContentMaxWidth : null,
       horizontalPadding: widget.horizontalPadding,
+      spacing: widget.gridSpacing ?? HomeLayout.gridGap,
       paddingTop: widget.paddingTop ?? AppSpacing.md,
     );
   }
@@ -404,9 +431,9 @@ class PaginatedMediaBrowseState extends ConsumerState<PaginatedMediaBrowse> {
     }
     return EmptyStateView(
       icon: Icons.video_library_outlined,
-      title: '这个分类还没有片子',
-      subtitle: '整理完成后这里会自动出现；也可以点上面的刷新重新扫描',
-      actionLabel: '刷新媒体库',
+      title: '暂无内容',
+      subtitle: '媒体库更新后会显示在这里',
+      actionLabel: '刷新',
       onAction: () => _load(reset: true),
     );
   }
@@ -507,6 +534,7 @@ class _BrowseFooter extends StatelessWidget {
     }
     if (visible < 12) return const SizedBox(height: AppSpacing.xl);
 
+    final subscribeCta = MpFacade.instance.buildLibrarySubscribeCta(context);
     return Padding(
       padding: const EdgeInsets.fromLTRB(
         AppSpacing.lg,
@@ -520,6 +548,10 @@ class _BrowseFooter extends StatelessWidget {
             total > 0 ? '共 $total 部 · 到底了' : '到底了',
             style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
           ),
+          if (subscribeCta != null) ...[
+            const SizedBox(height: AppSpacing.xs),
+            subscribeCta,
+          ],
         ],
       ),
     );

@@ -2,19 +2,23 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../integrations/mp_facade.dart';
 import '../../models/emby/emby_library.dart';
 import '../../models/emby/emby_media_item.dart';
+import '../../providers/emby_provider.dart';
+import '../../providers/settings_provider.dart';
 import '../../services/emby_service.dart';
 import '../../utils/library_selection.dart';
 import '../../widgets/empty_state_view.dart';
 import '../../widgets/library/library_root_picker.dart';
 import '../../widgets/library/media_browse_view.dart';
+import '../../widgets/tv/tv_ambient_backdrop.dart';
 import '../../widgets/tv/tv_error_panel.dart';
 import '../../widgets/loading_indicator.dart';
 import '../../widgets/tv/tv_continue_section.dart';
 import '../../widgets/tv/tv_keyboard_handler.dart';
 import '../../widgets/tv/tv_home_layout.dart';
-import '../../widgets/tv/tv_recommend_rail.dart';
+import '../../widgets/tv/tv_latest_updates_rail.dart';
 import '../../widgets/tv/tv_sidebar_nav.dart';
 import '../library_screen.dart';
 
@@ -50,13 +54,17 @@ class TvHomeShell extends ConsumerStatefulWidget {
 
 class _TvHomeShellState extends ConsumerState<TvHomeShell> {
   TvNavItem _nav = TvNavItem.home;
+  final Set<TvNavItem> _visitedTabs = {TvNavItem.home};
 
   final _browseTabKeys = <TvNavItem, GlobalKey<_TvBrowseTabPaneState>>{
     TvNavItem.titles: GlobalKey<_TvBrowseTabPaneState>(),
     TvNavItem.library: GlobalKey<_TvBrowseTabPaneState>(),
   };
 
-  void _selectNav(TvNavItem item) => setState(() => _nav = item);
+  void _selectNav(TvNavItem item) => setState(() {
+        _nav = item;
+        _visitedTabs.add(item);
+      });
 
   void _onBack() {
     if (_nav != TvNavItem.home) {
@@ -68,8 +76,25 @@ class _TvHomeShellState extends ConsumerState<TvHomeShell> {
 
   @override
   Widget build(BuildContext context) {
+    final settings = ref.watch(settingsServiceProvider);
+    final canPhotos = MpFacade.instance.canAccessPhotos(settings);
+    final canDiscover = MpFacade.instance.canAccessDiscover(settings);
+    final canSubscriptions = MpFacade.instance.canAccessSubscriptions(settings);
+    final canNotifications = canDiscover || canSubscriptions;
+
+    final availableNavs = <TvNavItem>[
+      TvNavItem.home,
+      TvNavItem.titles,
+      TvNavItem.library,
+      if (canPhotos) TvNavItem.photos,
+      if (canDiscover) TvNavItem.discover,
+      if (canSubscriptions) TvNavItem.subscriptions,
+    ];
+    final activeIndex =
+        availableNavs.indexOf(_nav).clamp(0, availableNavs.length - 1);
+
     return PopScope(
-      canPop: false,
+      canPop: _nav == TvNavItem.home,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) _onBack();
       },
@@ -79,11 +104,27 @@ class _TvHomeShellState extends ConsumerState<TvHomeShell> {
           children: [
             TvSidebarNav(
               selected: _nav,
+              headerAccessory: MpFacade.instance.buildFamilyMemberHeaderChip(
+                context,
+                compact: true,
+              ),
               onHome: () => _selectNav(TvNavItem.home),
               onTitles: () => _selectNav(TvNavItem.titles),
               onLibrary: () => _selectNav(TvNavItem.library),
+              onPhotos: canPhotos ? () => _selectNav(TvNavItem.photos) : null,
+              onDiscover:
+                  canDiscover ? () => _selectNav(TvNavItem.discover) : null,
+              onSubscriptions: canSubscriptions
+                  ? () => _selectNav(TvNavItem.subscriptions)
+                  : null,
               onSearch: () => context.push('/search'),
               onSettings: () => context.push('/settings'),
+              onNotifications: canNotifications
+                  ? () => context.push('/notifications')
+                  : null,
+              notificationsBadge: canNotifications
+                  ? MpFacade.instance.buildNotificationBadge()
+                  : null,
             ),
             Expanded(
               child: LayoutBuilder(
@@ -95,7 +136,7 @@ class _TvHomeShellState extends ConsumerState<TvHomeShell> {
                     maintainAnimation: true,
                     child: TvKeyboardHandler(
                       child: IndexedStack(
-                        index: _nav.index,
+                        index: activeIndex,
                         sizing: StackFit.expand,
                         children: [
                           _TvShellKeepAliveTab(
@@ -111,6 +152,7 @@ class _TvHomeShellState extends ConsumerState<TvHomeShell> {
                             child: _TvBrowseTabPane(
                               key: _browseTabKeys[TvNavItem.titles],
                               nav: TvNavItem.titles,
+                              emby: widget.emby,
                               libraries: widget.libraries,
                               librariesLoading: widget.librariesLoading,
                               librariesError: widget.librariesError,
@@ -121,12 +163,36 @@ class _TvHomeShellState extends ConsumerState<TvHomeShell> {
                             child: _TvBrowseTabPane(
                               key: _browseTabKeys[TvNavItem.library],
                               nav: TvNavItem.library,
+                              emby: widget.emby,
                               libraries: widget.libraries,
                               librariesLoading: widget.librariesLoading,
                               librariesError: widget.librariesError,
                               onRetryLibraries: widget.onRetryLibraries,
                             ),
                           ),
+                          if (canPhotos)
+                            _TvShellKeepAliveTab(
+                              child: _visitedTabs.contains(TvNavItem.photos)
+                                  ? (MpFacade.instance.buildTvPhotosPane() ??
+                                      const SizedBox.shrink())
+                                  : const SizedBox.shrink(),
+                            ),
+                          if (canDiscover)
+                            _TvShellKeepAliveTab(
+                              child: _visitedTabs.contains(TvNavItem.discover)
+                                  ? (MpFacade.instance.buildTvDiscoverPane() ??
+                                      const SizedBox.shrink())
+                                  : const SizedBox.shrink(),
+                            ),
+                          if (canSubscriptions)
+                            _TvShellKeepAliveTab(
+                              child: _visitedTabs
+                                      .contains(TvNavItem.subscriptions)
+                                  ? (MpFacade.instance
+                                          .buildTvSubscriptionsPane() ??
+                                      const SizedBox.shrink())
+                                  : const SizedBox.shrink(),
+                            ),
                         ],
                       ),
                     ),
@@ -163,7 +229,7 @@ class _TvShellKeepAliveTabState extends State<_TvShellKeepAliveTab>
   }
 }
 
-class _TvHomeTabPane extends StatelessWidget {
+class _TvHomeTabPane extends ConsumerStatefulWidget {
   const _TvHomeTabPane({
     required this.resume,
     required this.emby,
@@ -179,47 +245,86 @@ class _TvHomeTabPane extends StatelessWidget {
   final VoidCallback? onRetryResume;
 
   @override
+  ConsumerState<_TvHomeTabPane> createState() => _TvHomeTabPaneState();
+}
+
+class _TvHomeTabPaneState extends ConsumerState<_TvHomeTabPane> {
+  EmbyMediaItem? _focusedItem;
+
+  void _onItemFocused(EmbyMediaItem item) {
+    if (_focusedItem?.id == item.id) return;
+    setState(() => _focusedItem = item);
+  }
+
+  @override
   Widget build(BuildContext context) {
     final viewportW = TvHomeLayout.viewportWidthOf(context);
     final gap = TvHomeLayout.sectionGapFor(viewportW);
 
     // resume 加载中且无缓存 -> 首页 tab 内显示加载指示器（侧边栏仍可用）。
-    if (resumeLoading) {
+    if (widget.resumeLoading) {
       return const Center(child: LoadingIndicator(message: '加载首页…'));
     }
 
     // resume 加载失败且无缓存 -> 首页 tab 内显示错误面板 + 去设置按钮。
-    if (resumeError != null) {
+    if (widget.resumeError != null) {
       return TvErrorPanel(
-        error: resumeError,
-        onRetry: onRetryResume,
+        error: widget.resumeError,
+        onRetry: widget.onRetryResume,
         onOpenSettings: () => context.push('/settings'),
       );
     }
 
-    return FocusTraversalGroup(
-      policy: OrderedTraversalPolicy(),
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(
-          TvHomeLayout.contentPaddingLeft(context),
-          TvHomeLayout.contentPaddingTop(context),
-          TvHomeLayout.contentPaddingRight(context),
-          TvHomeLayout.contentPaddingBottom(context),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            TvContinueSection(
-              items: resume,
-              emby: emby,
-              autofocusHero: true,
-              onViewAll: () => context.push('/recent-play'),
+    final latestItems = ref.watch(embyLatestProvider).value;
+    final ambientItem = _focusedItem ??
+        (widget.resume.isNotEmpty
+            ? widget.resume.first
+            : (latestItems != null && latestItems.isNotEmpty
+                ? latestItems.first
+                : null));
+
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        Positioned.fill(
+          child: IgnorePointer(
+            child: TvAmbientBackdrop(
+              item: ambientItem,
+              emby: widget.emby,
             ),
-            SizedBox(height: gap),
-            Expanded(child: TvRecommendRail(emby: emby)),
-          ],
+          ),
         ),
-      ),
+        FocusTraversalGroup(
+          policy: OrderedTraversalPolicy(),
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(
+              TvHomeLayout.contentPaddingLeft(context),
+              TvHomeLayout.contentPaddingTop(context),
+              TvHomeLayout.contentPaddingRight(context),
+              TvHomeLayout.contentPaddingBottom(context),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TvContinueSection(
+                  items: widget.resume,
+                  emby: widget.emby,
+                  autofocusHero: true,
+                  onViewAll: () => context.push('/recent-play'),
+                  onItemFocused: _onItemFocused,
+                ),
+                SizedBox(height: gap),
+                Expanded(
+                  child: TvLatestUpdatesRail(
+                    emby: widget.emby,
+                    onItemFocused: _onItemFocused,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -229,6 +334,7 @@ class _TvBrowseTabPane extends StatefulWidget {
   const _TvBrowseTabPane({
     super.key,
     required this.nav,
+    required this.emby,
     required this.libraries,
     this.librariesLoading = false,
     this.librariesError,
@@ -236,6 +342,7 @@ class _TvBrowseTabPane extends StatefulWidget {
   });
 
   final TvNavItem nav;
+  final EmbyService emby;
   final List<EmbyLibrary> libraries;
   final bool librariesLoading;
   final Object? librariesError;
@@ -248,6 +355,7 @@ class _TvBrowseTabPane extends StatefulWidget {
 class _TvBrowseTabPaneState extends State<_TvBrowseTabPane> {
   String? _selectedLibraryId;
   final _browseStack = <({String id, String name})>[];
+  EmbyMediaItem? _focusedItem;
 
   bool popStack() {
     if (_browseStack.isEmpty) return false;
@@ -260,6 +368,11 @@ class _TvBrowseTabPaneState extends State<_TvBrowseTabPane> {
       _selectedLibraryId = libraryId;
       _browseStack.clear();
     });
+  }
+
+  void _onItemFocused(EmbyMediaItem item) {
+    if (_focusedItem?.id == item.id) return;
+    setState(() => _focusedItem = item);
   }
 
   LibraryScope _libraryScope() {
@@ -319,40 +432,84 @@ class _TvBrowseTabPaneState extends State<_TvBrowseTabPane> {
         ? (scope.selectedParentId ?? '')
         : _browseStack.last.id;
 
+    final Widget content;
     // 影视页：卡片 + 分类筛选（内部自带类型切换），不再走文件夹层级
     if (widget.nav == TvNavItem.titles) {
-      return Padding(
+      content = Padding(
         padding: padding,
         child: FocusTraversalGroup(
-          child: const MediaBrowseView(tv: true, showSearch: false),
+          child: MediaBrowseView(
+            tv: true,
+            showSearch: false,
+            onItemFocused: _onItemFocused,
+          ),
+        ),
+      );
+    } else {
+      final cs = Theme.of(context).colorScheme;
+      content = Padding(
+        padding: padding,
+        child: FocusTraversalGroup(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Text(
+                    _browseStack.isEmpty ? '媒体库' : _browseStack.last.name,
+                    style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                          fontWeight: FontWeight.w700,
+                          color: cs.onSurface,
+                        ),
+                  ),
+                  if (_browseStack.isNotEmpty) ...[
+                    const SizedBox(width: 12),
+                    Text(
+                      '按返回键回到上一级',
+                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                            color: cs.onSurfaceVariant,
+                          ),
+                    ),
+                  ],
+                ],
+              ),
+              const SizedBox(height: 12),
+              LibraryRootPicker(
+                libraries: scope.pickerLibraries,
+                selectedId: scope.selectedId,
+                onSelected: _onLibrarySelected,
+                tv: true,
+              ),
+              Expanded(
+                child: LibraryBrowseBody(
+                  key: ValueKey(
+                      'tv-browse-${widget.nav}-$browseParentId-${scope.selectedId}'),
+                  parentId: browseParentId,
+                  allItems: _browseStack.isEmpty ? scope.allItems : null,
+                  tv: true,
+                  onBrowseIntoFolder: _onBrowseIntoFolder,
+                  onItemFocused: _onItemFocused,
+                ),
+              ),
+            ],
+          ),
         ),
       );
     }
 
-    return Padding(
-      padding: padding,
-      child: FocusTraversalGroup(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            LibraryRootPicker(
-              libraries: scope.pickerLibraries,
-              selectedId: scope.selectedId,
-              onSelected: _onLibrarySelected,
-              tv: true,
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        Positioned.fill(
+          child: IgnorePointer(
+            child: TvAmbientBackdrop(
+              item: _focusedItem,
+              emby: widget.emby,
             ),
-            Expanded(
-              child: LibraryBrowseBody(
-                key: ValueKey(
-                    'tv-browse-${widget.nav}-$browseParentId-${scope.selectedId}'),
-                parentId: browseParentId,
-                allItems: _browseStack.isEmpty ? scope.allItems : null,
-                onBrowseIntoFolder: _onBrowseIntoFolder,
-              ),
-            ),
-          ],
+          ),
         ),
-      ),
+        content,
+      ],
     );
   }
 }

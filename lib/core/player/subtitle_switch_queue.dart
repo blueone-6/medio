@@ -60,7 +60,9 @@ abstract final class SubtitleSwitchQueue {
       } catch (e, st) {
         AppLog.instance.e('Subtitle', 'switch failed', error: e, stackTrace: st);
       } finally {
-        busy.value = false;
+        if (isCurrent(generation)) {
+          busy.value = false;
+        }
       }
     });
   }

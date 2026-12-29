@@ -14,7 +14,14 @@ import 'api_exception.dart';
 /// `Authorization` / `X-Emby-Token` / `X-Emby-Authorization` are redacted.
 class LoggingInterceptor extends Interceptor {
   static const _spanKey = '__perf_span';
-  static const _redacted = {'Authorization', 'X-Emby-Token', 'X-Emby-Authorization'};
+  static const _redactedLower = {
+    'authorization',
+    'x-emby-token',
+    'x-emby-authorization',
+    'x-device-trust',
+    'cookie',
+    'x-api-key',
+  };
 
   @override
   void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
@@ -27,10 +34,10 @@ class LoggingInterceptor extends Interceptor {
     );
     options.extra[_spanKey] = span;
 
-    final headers = Map<String, dynamic>.from(options.headers);
-    for (final key in _redacted) {
-      if (headers.containsKey(key)) headers[key] = '***';
-    }
+    final headers = <String, dynamic>{};
+    options.headers.forEach((key, value) {
+      headers[key] = _redactedLower.contains(key.toLowerCase()) ? '***' : value;
+    });
     AppLog.instance.d(
       'HTTP',
       '→ ${options.method} ${AppLog.redactUrl(options.uri.toString())}',
@@ -64,8 +71,10 @@ class LoggingInterceptor extends Interceptor {
     AppLog.instance.w(
       'HTTP',
       '✗ ${req.method} ${AppLog.redactUrl(req.uri.toString())} '
-      '→ ${err.response?.statusCode ?? 'N/A'} ${err.message ?? ''}',
-      err.response?.data,
+      '→ ${err.response?.statusCode ?? 'N/A'} ${AppLog.redactText(err.message ?? '')}',
+      err.response?.data == null
+          ? null
+          : AppLog.redactBody(err.response!.data, maxLen: 400),
     );
     handler.next(err);
   }
@@ -102,7 +111,7 @@ class RetryInterceptor extends Interceptor {
       final response = await _dio.fetch(req);
       handler.resolve(response);
     } catch (e) {
-      handler.next(err);
+      handler.next(e is DioException ? e : err);
     }
   }
 
@@ -110,6 +119,12 @@ class RetryInterceptor extends Interceptor {
     if (_shouldNotRetry(err)) return false;
     if (req.method == 'GET') return true;
     if (req.method == 'POST' || req.method == 'PUT') {
+      // Avoid duplicating server-side mutations on receiveTimeout unless the
+      // caller explicitly marks the request idempotent (e.g. PlaybackInfo).
+      if (err.type == DioExceptionType.receiveTimeout &&
+          req.extra['idempotent'] != true) {
+        return false;
+      }
       return _isTransientNetworkError(err);
     }
     return false;
@@ -121,6 +136,107 @@ class RetryInterceptor extends Interceptor {
     final code = err.response?.statusCode;
     if (code != null && code >= 400 && code < 500 && code != 408) return true;
     return err.type == DioExceptionType.cancel;
+  }
+}
+
+/// Short-circuits repeated requests carrying an `X-Emby-Token` that the server
+/// just rejected with HTTP 401, preventing concurrent/re-mounted UI widgets
+/// from hammering the server with invalid credentials while re-auth is pending.
+class Auth401CircuitBreakerInterceptor extends Interceptor {
+  Auth401CircuitBreakerInterceptor({
+    this.cooldown = const Duration(seconds: 15),
+    this.onUnauthorized,
+    DateTime Function()? clock,
+  }) : _clock = clock ?? DateTime.now;
+
+  final Duration cooldown;
+  final void Function()? onUnauthorized;
+  final DateTime Function() _clock;
+
+  String? _rejectedToken;
+  DateTime? _rejectedAt;
+
+  /// Clears any active 401 cooldown (e.g. after a fresh login succeeds).
+  void reset() {
+    _rejectedToken = null;
+    _rejectedAt = null;
+  }
+
+  bool _isAuthEndpoint(RequestOptions options) {
+    final path = options.uri.path.toLowerCase();
+    return path.contains('/users/authenticate');
+  }
+
+  String? _extractToken(RequestOptions options) {
+    for (final entry in options.headers.entries) {
+      if (entry.key.toLowerCase() == 'x-emby-token') {
+        final v = entry.value?.toString().trim();
+        if (v != null && v.isNotEmpty) return v;
+      }
+    }
+    return null;
+  }
+
+  @override
+  void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
+    if (_isAuthEndpoint(options)) {
+      handler.next(options);
+      return;
+    }
+    final token = _extractToken(options);
+    if (token == null) {
+      handler.next(options);
+      return;
+    }
+    final rejected = _rejectedToken;
+    final rejectedAt = _rejectedAt;
+    if (rejected != null && rejectedAt != null) {
+      if (token != rejected) {
+        // Credentials changed (re-logged in or refreshed) — lift cooldown.
+        reset();
+      } else if (_clock().difference(rejectedAt) < cooldown) {
+        AppLog.instance.w(
+          'HTTP',
+          'circuit-open 401 skip ${options.method} ${AppLog.redactUrl(options.uri.toString())}',
+        );
+        final synthetic = Response<Map<String, dynamic>>(
+          requestOptions: options,
+          statusCode: 401,
+          data: const {'Message': '登录已失效，请重新登录'},
+        );
+        handler.reject(
+          DioException.badResponse(
+            statusCode: 401,
+            requestOptions: options,
+            response: synthetic,
+          ),
+        );
+        return;
+      } else {
+        reset();
+      }
+    }
+    handler.next(options);
+  }
+
+  @override
+  void onError(DioException err, ErrorInterceptorHandler handler) {
+    final req = err.requestOptions;
+    if (err.response?.statusCode == 401 && !_isAuthEndpoint(req)) {
+      final token = _extractToken(req);
+      if (token != null) {
+        final now = _clock();
+        final alreadyTripped = _rejectedToken == token &&
+            _rejectedAt != null &&
+            now.difference(_rejectedAt!) < cooldown;
+        _rejectedToken = token;
+        _rejectedAt = now;
+        if (!alreadyTripped) {
+          onUnauthorized?.call();
+        }
+      }
+    }
+    handler.next(err);
   }
 }
 

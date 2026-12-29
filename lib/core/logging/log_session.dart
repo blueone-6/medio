@@ -53,7 +53,8 @@ class LogSession {
   /// "what app, what version, what platform" — diagnostics first thing visible.
   String banner() {
     final osVer = kIsWeb ? '' : ' os_ver=${Platform.operatingSystemVersion}';
+    final dartVer = kIsWeb ? 'web' : Platform.version.split(' ').first;
     return 'session=$sessionId app=${AppConfig.appName} ver=$appVersion '
-        'platform=$platform$osVer dart=${Platform.version.split(' ').first}';
+        'platform=$platform$osVer dart=$dartVer';
   }
 }

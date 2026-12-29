@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
 import '../core/layout/platform_layout.dart';
 import '../core/theme/app_spacing.dart';
@@ -11,6 +12,7 @@ import '../utils/user_facing_error.dart';
 import '../widgets/empty_state_view.dart';
 import '../widgets/error_view.dart';
 import '../widgets/library/library_root_picker.dart';
+import '../widgets/loading_indicator.dart';
 import 'library_screen.dart';
 
 /// 全屏「媒体库」文件夹视图（Emby 目录映射）。
@@ -58,38 +60,48 @@ class _LibraryFoldersScreenState extends ConsumerState<LibraryFoldersScreen> {
     final librariesAsync = ref.watch(embyLibrariesProvider);
     final libraries = librariesAsync.value ?? const <EmbyLibrary>[];
 
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('媒体库'),
-        leading: _stack.isNotEmpty
-            ? IconButton(
-                icon: const Icon(Icons.arrow_back_rounded),
-                tooltip: '返回上一级',
-                onPressed: () => setState(() => _stack.removeLast()),
-              )
-            : null,
-      ),
-      body: SafeArea(
-        top: false,
-        child: librariesAsync.hasError && libraries.isEmpty
-            ? ErrorView.forHomeSection(
-                error: librariesAsync.error!,
-                section: HomeLoadSection.libraries,
-                onRetry: () => ref.invalidate(embyLibrariesProvider),
-                onOpenSettings: () => Navigator.of(context).maybePop(),
-              )
-            : libraries.isEmpty
-                ? Padding(
-                    padding: const EdgeInsets.all(kMobileHorizontalPadding),
-                    child: EmptyStateView(
-                      icon: Icons.video_library_outlined,
-                      title: '没有可用媒体库',
-                      subtitle: '请检查服务器配置或稍后重试',
-                      actionLabel: '重试',
-                      onAction: () => ref.invalidate(embyLibrariesProvider),
-                    ),
-                  )
-                : _buildBody(libraries),
+    return PopScope(
+      canPop: _stack.isEmpty,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _stack.isNotEmpty) {
+          setState(() => _stack.removeLast());
+        }
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: Text(_stack.isEmpty ? '媒体库' : _stack.last.name),
+          leading: _stack.isNotEmpty
+              ? IconButton(
+                  icon: const Icon(Icons.arrow_back_rounded),
+                  tooltip: '返回上一级',
+                  onPressed: () => setState(() => _stack.removeLast()),
+                )
+              : null,
+        ),
+        body: SafeArea(
+          top: false,
+          child: librariesAsync.isLoading && libraries.isEmpty
+              ? const LoadingIndicator.list()
+              : librariesAsync.hasError && libraries.isEmpty
+                  ? ErrorView.forHomeSection(
+                      error: librariesAsync.error!,
+                      section: HomeLoadSection.libraries,
+                      onRetry: () => ref.invalidate(embyLibrariesProvider),
+                      onOpenSettings: () => context.push('/settings/servers'),
+                    )
+                  : libraries.isEmpty
+                      ? Padding(
+                          padding: const EdgeInsets.all(kMobileHorizontalPadding),
+                          child: EmptyStateView(
+                            icon: Icons.video_library_outlined,
+                            title: '没有可用媒体库',
+                            subtitle: '请检查服务器配置或稍后重试',
+                            actionLabel: '重试',
+                            onAction: () => ref.invalidate(embyLibrariesProvider),
+                          ),
+                        )
+                      : _buildBody(libraries),
+        ),
       ),
     );
   }
@@ -101,20 +113,21 @@ class _LibraryFoldersScreenState extends ConsumerState<LibraryFoldersScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(
-            kMobileHorizontalPadding,
-            8,
-            kMobileHorizontalPadding,
-            0,
+        if (_stack.isEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+              kMobileHorizontalPadding,
+              4,
+              kMobileHorizontalPadding,
+              0,
+            ),
+            child: LibraryRootPicker(
+              libraries: libraries,
+              selectedId: rootId,
+              onSelected: _onLibrarySelected,
+              padding: const EdgeInsets.only(bottom: AppSpacing.xs),
+            ),
           ),
-          child: LibraryRootPicker(
-            libraries: libraries,
-            selectedId: rootId,
-            onSelected: _onLibrarySelected,
-            padding: const EdgeInsets.only(bottom: AppSpacing.sm),
-          ),
-        ),
         Expanded(
           child: LibraryBrowseBody(
             key: ValueKey('folders-$browseParentId'),

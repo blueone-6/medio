@@ -10,33 +10,44 @@ abstract final class TvHomeLayout {
   /// Stitch TV artboard — sizes scale from this viewport, not content pane width.
   static const designViewportWidth = 1920.0;
 
-  /// Narrower sidebar to leave more room for content on 1080p TV.
-  static const sidebarWidth = 200.0;
+  /// Narrower sidebar to leave more room for content on 1080p TV while honoring left overscan.
+  static const sidebarWidth = 216.0;
 
+  static const sidebarPaddingLeft = 24.0;
+  static const sidebarPaddingRight = 14.0;
   static const sidebarPaddingH = 12.0;
-  static const sidebarPaddingTop = 24.0;
+  static const sidebarPaddingTop = 28.0;
+  static const sidebarPaddingBottom = 28.0;
   static const sidebarBrandGap = 20.0;
   static const sidebarNavGap = 6.0;
   static const sidebarIconSize = 20.0;
   static const sidebarIconGap = 10.0;
 
   static const designContentPaddingH = 48.0;
-  static const designContentPaddingTop = 16.0;
-  static const designContentPaddingBottom = 24.0;
+  static const designContentPaddingLeft = 36.0;
+  static const designContentPaddingTop = 32.0;
+  static const designContentPaddingBottom = 32.0;
 
+  /// Left padding between the sidebar rail and the main content area.
+  /// (Screen left overscan is handled by [sidebarPaddingLeft].)
   static double contentPaddingLeft(BuildContext context) =>
-      math.max(kTvSafeArea, scaled(designContentPaddingH, viewportWidthOf(context)));
+      math.max(28.0, scaled(designContentPaddingLeft, viewportWidthOf(context)));
 
+  /// Right padding honoring 10ft TV overscan safe-area ([kTvSafeArea] = 48dp).
   static double contentPaddingRight(BuildContext context) =>
       math.max(kTvSafeArea, scaled(designContentPaddingH, viewportWidthOf(context)));
 
+  /// Top padding honoring TV overscan safe-area while keeping one-screen home balanced.
   static double contentPaddingTop(BuildContext context) {
     final vw = viewportWidthOf(context);
-    return scaled(designContentPaddingTop, vw).clamp(20.0, kTvSafeArea);
+    return scaled(designContentPaddingTop, vw).clamp(24.0, kTvSafeArea);
   }
 
-  static double contentPaddingBottom(BuildContext context) =>
-      scaled(designContentPaddingBottom, viewportWidthOf(context));
+  /// Bottom padding honoring TV overscan safe-area.
+  static double contentPaddingBottom(BuildContext context) {
+    final vw = viewportWidthOf(context);
+    return scaled(designContentPaddingBottom, vw).clamp(24.0, kTvSafeArea);
+  }
 
   static double viewportWidthOf(BuildContext context) =>
       MediaQuery.sizeOf(context).width;
@@ -62,7 +73,7 @@ abstract final class TvHomeLayout {
   static double sectionHeaderGapFor(double viewportWidth) =>
       scaled(designSectionHeaderGap, viewportWidth);
 
-  /// Section titles (`继续观看` / `为你推荐`).
+  /// Section titles (`最近播放` / `最近更新`).
   static const designSectionTitleSize = 28.0;
   static const designSectionTitleLineHeight = 36.0;
 

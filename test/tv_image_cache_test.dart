@@ -9,7 +9,7 @@ void main() {
     expect(TvImageCache.posterRequestMaxHeight(300), 240);
   });
 
-  testWidgets('memCache poster px aligns to request size not display size', (tester) async {
+  testWidgets('memCache poster px matches request pixel size without DPR upscaling', (tester) async {
     await tester.pumpWidget(
       const Directionality(
         textDirection: TextDirection.ltr,
@@ -22,11 +22,13 @@ void main() {
     final context = tester.element(find.byType(SizedBox));
     expect(
       TvImageCache.memCachePosterHeightPx(context, 320),
-      480,
+      240,
     );
     expect(
       TvImageCache.memCachePosterWidthPx(context, 320),
-      320,
+      160,
     );
+    expect(TvImageCache.memCachePx(context, double.infinity), 1);
+    expect(TvImageCache.memCachePx(context, double.nan), 1);
   });
 }

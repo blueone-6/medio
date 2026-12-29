@@ -2,18 +2,18 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:media_client/models/emby/emby_device_profile.dart';
 
 void main() {
-  test('android profile excludes TrueHD from direct play', () {
+  test('android profile declares full direct-play codecs and disables transcoding', () {
     final profile = buildEmbyDeviceProfile(android: true);
     final directProfiles = profile['DirectPlayProfiles'] as List<dynamic>;
 
-    final mkvProfile = directProfiles.firstWhere(
-      (p) => (p as Map)['Container'] == 'mkv',
+    final videoProfile = directProfiles.firstWhere(
+      (p) => (p as Map)['Type'] == 'Video',
     ) as Map;
 
-    final audioCodec = mkvProfile['AudioCodec'] as String;
-    expect(audioCodec.toLowerCase(), isNot(contains('truehd')));
-    expect(audioCodec.toLowerCase(), isNot(contains('mlp')));
-    expect(profile['TranscodingProfiles'], isNotEmpty);
+    final audioCodec = videoProfile['AudioCodec'] as String;
+    expect(audioCodec.toLowerCase(), contains('truehd'));
+    expect(audioCodec.toLowerCase(), contains('mlp'));
+    expect(profile['TranscodingProfiles'], isEmpty);
   });
 
   test('desktop profile keeps TrueHD for mpv direct play', () {

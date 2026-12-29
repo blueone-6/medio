@@ -1,5 +1,6 @@
 import 'log_session.dart';
 import 'perf.dart';
+import '../player/playback_prewarm.dart';
 
 /// Builds a human-readable diagnostics report from the [PerfTracer] ring buffer.
 ///
@@ -61,8 +62,16 @@ abstract final class PerfReport {
   }
 
   static void _writeStartupBaselineSection(StringBuffer buf) {
-    buf.writeln('--- Startup / first-frame latency (newest 10, ok only) ---');
-    for (final name in ['app_startup', 'player_first_frame']) {
+    buf.writeln('--- Startup / seek latency (newest 10 each, ok only) ---');
+    for (final name in [
+      'app_startup',
+      'player_first_frame',
+      'player_seek',
+      'exo_first_frame',
+      'tv_first_frame',
+      'exo_seek',
+      'tv_seek',
+    ]) {
       final stats = PerfTracer.statsFor(name);
       if (stats.count == 0) {
         buf.writeln('  $name: (none yet)');
@@ -72,6 +81,10 @@ abstract final class PerfReport {
         '  $name: n=${stats.count}  P50=${stats.p50Ms}ms  P90=${stats.p90Ms}ms',
       );
     }
+    buf.writeln(
+      '  playback prewarm: warmed=${PlaybackPrewarm.warmedCount}'
+      '  used=${PlaybackPrewarm.hitCount}',
+    );
   }
 
   static void _writeApiSection(StringBuffer buf, int maxN) {

@@ -1,16 +1,17 @@
-import 'dart:io' show Platform;
-
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import 'app_transitions.dart';
 import '../core/layout/platform_layout.dart';
+import '../integrations/mp_facade.dart';
 import '../screens/home_screen.dart';
 import '../screens/library_folders_screen.dart';
 import '../screens/library_screen.dart';
 import '../screens/media_detail_screen.dart';
+import '../screens/person_detail_screen.dart';
 import '../screens/exo_player_screen.dart';
 import '../screens/player_screen.dart';
 import '../screens/tv_player_screen.dart';
@@ -24,13 +25,36 @@ import '../screens/theme_settings_screen.dart';
 import '../screens/about_screen.dart';
 import '../screens/diagnostics_screen.dart';
 
-final _rootNavigatorKey = GlobalKey<NavigatorState>();
-
 GoRouter createAppRouter() {
+  final rootNavigatorKey = GlobalKey<NavigatorState>();
   return GoRouter(
-    navigatorKey: _rootNavigatorKey,
+    navigatorKey: rootNavigatorKey,
     initialLocation: '/splash',
+    errorBuilder: (context, state) => Scaffold(
+      body: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.explore_off_outlined, size: 48),
+              const SizedBox(height: 12),
+              const Text('页面不存在'),
+              const SizedBox(height: 16),
+              FilledButton(
+                onPressed: () => context.go('/home'),
+                child: const Text('返回首页'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
     routes: [
+      GoRoute(
+        path: '/',
+        redirect: (_, __) => '/splash',
+      ),
       GoRoute(
         path: '/splash',
         builder: (context, state) => const SplashScreen(),
@@ -66,7 +90,28 @@ GoRouter createAppRouter() {
         path: '/item/:id',
         pageBuilder: (context, state) {
           final id = state.pathParameters['id']!;
-          return AppTransitions.sharedAxis(state, MediaDetailScreen(itemId: id));
+          return AppTransitions.cinemaDetailZoom(
+            state,
+            MediaDetailScreen(itemId: id),
+            disableScale: deviceTypeOf(context) == DeviceType.tv,
+          );
+        },
+      ),
+      GoRoute(
+        path: '/person/:id',
+        pageBuilder: (context, state) {
+          final id = state.pathParameters['id']!;
+          final name = state.uri.queryParameters['name'];
+          final tag = state.uri.queryParameters['tag'];
+          return AppTransitions.cinemaDetailZoom(
+            state,
+            PersonDetailScreen(
+              personId: id,
+              initialName: name,
+              initialImageTag: tag,
+            ),
+            disableScale: deviceTypeOf(context) == DeviceType.tv,
+          );
         },
       ),
       GoRoute(
@@ -84,8 +129,13 @@ GoRouter createAppRouter() {
       ),
       GoRoute(
         path: '/player',
+        redirect: (context, state) {
+          final itemId = state.uri.queryParameters['itemId']?.trim();
+          if (itemId == null || itemId.isEmpty) return '/home';
+          return null;
+        },
         pageBuilder: (context, state) {
-          final itemId = state.uri.queryParameters['itemId']!;
+          final itemId = state.uri.queryParameters['itemId']!.trim();
           final ticksRaw = state.uri.queryParameters['positionTicks'];
           final hintTicks =
               ticksRaw != null ? int.tryParse(ticksRaw) : null;
@@ -93,7 +143,9 @@ GoRouter createAppRouter() {
           final hintPct = pctRaw != null ? double.tryParse(pctRaw) : null;
           // TV: ExoPlayer via TvPlayerScreen. Android phone: ExoPlayer via
           // ExoPlayerScreen. Desktop: media_kit (libmpv) via PlayerScreen.
-          final isAndroidPhone = !kIsWeb && Platform.isAndroid && !isAndroidTv;
+          final isAndroidPhone = !kIsWeb &&
+              defaultTargetPlatform == TargetPlatform.android &&
+              !isAndroidTv;
           final screen = isAndroidTv
               ? TvPlayerScreen(
                   key: ValueKey('tv-$itemId'),
@@ -140,7 +192,8 @@ GoRouter createAppRouter() {
         pageBuilder: (context, state) =>
             AppTransitions.sharedAxis(state, const RecentPlayScreen()),
       ),
-      // ── Settings / About ──
+      // ── Optional integration routes (Discover / Subscriptions) ──
+      ...MpFacade.instance.buildExtraRoutes(),
       GoRoute(
         path: '/settings',
         builder: (context, state) => const SettingsScreen(),
@@ -166,5 +219,7 @@ GoRouter createAppRouter() {
 }
 
 final goRouterProvider = Provider<GoRouter>((ref) {
-  return createAppRouter();
+  final router = createAppRouter();
+  ref.onDispose(router.dispose);
+  return router;
 });

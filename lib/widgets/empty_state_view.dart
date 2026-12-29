@@ -4,6 +4,9 @@ import '../core/theme/app_spacing.dart';
 import '../core/theme/app_text.dart';
 
 /// Composed empty state — icon, title, optional subtitle and action.
+///
+/// Constrained to comfortable reading measure so wide desktop screens never
+/// stretch empty-state copy across the viewport.
 class EmptyStateView extends StatelessWidget {
   const EmptyStateView({
     super.key,
@@ -35,44 +38,69 @@ class EmptyStateView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final iconSize = compact ? 28.0 : 48.0;
-    final resolvedIconColor = iconColor ?? cs.onSurfaceVariant.withValues(alpha: compact ? 0.7 : 0.85);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final iconSize = compact ? 28.0 : 40.0;
+    final resolvedIconColor =
+        iconColor ?? cs.onSurfaceVariant.withValues(alpha: compact ? 0.72 : 0.85);
     final resolvedTitleStyle = titleStyle ??
         (compact
-            ? AppTextStyles.cardMeta(context).copyWith(color: cs.onSurfaceVariant)
-            : context.text.titleSmall!.copyWith(color: cs.onSurface));
+            ? AppTextStyles.cardMeta(context)
+                .copyWith(color: cs.onSurfaceVariant)
+            : context.text.titleMedium!.copyWith(
+                color: cs.onSurface,
+                fontWeight: FontWeight.w600,
+              ));
     final resolvedSubtitleStyle = subtitleStyle ??
-        context.text.bodySmall!.copyWith(color: cs.onSurfaceVariant);
+        context.text.bodySmall!.copyWith(
+          color: cs.onSurfaceVariant,
+          height: 1.45,
+        );
 
-    final content = Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: centered ? CrossAxisAlignment.center : CrossAxisAlignment.start,
-      children: [
-        Icon(icon, size: iconSize, color: resolvedIconColor),
-        SizedBox(height: compact ? AppSpacing.xs : AppSpacing.md),
-        Text(
-          title,
-          textAlign: centered ? TextAlign.center : TextAlign.start,
-          style: resolvedTitleStyle,
-        ),
-        if (subtitle != null) ...[
-          SizedBox(height: compact ? AppSpacing.xxs : AppSpacing.sm),
+    final Widget iconWidget = compact || iconColor != null
+        ? Icon(icon, size: iconSize, color: resolvedIconColor)
+        : Container(
+            width: 68,
+            height: 68,
+            decoration: BoxDecoration(
+              color: isDark ? cs.surfaceContainerHigh : cs.surfaceContainer,
+              shape: BoxShape.circle,
+            ),
+            child: Icon(icon, size: iconSize, color: resolvedIconColor),
+          );
+
+    final content = ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 360),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment:
+            centered ? CrossAxisAlignment.center : CrossAxisAlignment.start,
+        children: [
+          iconWidget,
+          SizedBox(height: compact ? AppSpacing.xs : AppSpacing.lg),
           Text(
-            subtitle!,
+            title,
             textAlign: centered ? TextAlign.center : TextAlign.start,
-            style: resolvedSubtitleStyle,
+            style: resolvedTitleStyle,
           ),
+          if (subtitle != null && subtitle!.trim().isNotEmpty) ...[
+            SizedBox(height: compact ? AppSpacing.xxs : AppSpacing.sm),
+            Text(
+              subtitle!.trim(),
+              textAlign: centered ? TextAlign.center : TextAlign.start,
+              style: resolvedSubtitleStyle,
+            ),
+          ],
+          if (actionLabel != null && onAction != null) ...[
+            SizedBox(height: compact ? AppSpacing.sm : AppSpacing.lg),
+            _ActionButton(
+              label: actionLabel!,
+              onPressed: onAction!,
+              compact: compact,
+              autofocus: autofocusAction,
+            ),
+          ],
         ],
-        if (actionLabel != null && onAction != null) ...[
-          SizedBox(height: compact ? AppSpacing.sm : AppSpacing.lg),
-          _ActionButton(
-            label: actionLabel!,
-            onPressed: onAction!,
-            compact: compact,
-            autofocus: autofocusAction,
-          ),
-        ],
-      ],
+      ),
     );
 
     final padded = Padding(
@@ -103,11 +131,16 @@ class _ActionButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final button = compact
-        ? TextButton(onPressed: onPressed, child: Text(label))
-        : FilledButton(onPressed: onPressed, child: Text(label));
-
-    if (!autofocus) return button;
-    return Focus(autofocus: true, child: button);
+    return compact
+        ? TextButton(
+            autofocus: autofocus,
+            onPressed: onPressed,
+            child: Text(label),
+          )
+        : FilledButton(
+            autofocus: autofocus,
+            onPressed: onPressed,
+            child: Text(label),
+          );
   }
 }

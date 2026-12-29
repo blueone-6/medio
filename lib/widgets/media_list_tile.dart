@@ -1,13 +1,8 @@
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 
-double _listTitleLineHeight(BuildContext context) {
-  final t = Theme.of(context).textTheme.titleMedium ?? Theme.of(context).textTheme.bodyMedium;
-  if (t == null) return 22;
-  final fs = t.fontSize ?? 16;
-  final h = t.height ?? 1.25;
-  return fs * h;
-}
+import '../core/theme/app_radius.dart';
+import '../core/theme/app_spacing.dart';
 
 class MediaListTile extends StatelessWidget {
   const MediaListTile({
@@ -23,6 +18,7 @@ class MediaListTile extends StatelessWidget {
   });
 
   final String title;
+
   /// 与 [title] 同列展示的第二块（如「第N集.集名」）；两块并存时各一行，否则 [title] 最多两行。
   final String? titleBlock2;
   final String? subtitle;
@@ -38,9 +34,13 @@ class MediaListTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final thumbCacheH =
+        (72 * MediaQuery.devicePixelRatioOf(context)).round().clamp(72, 288);
     final Widget leading = showThumbnail
         ? ClipRRect(
-            borderRadius: BorderRadius.circular(6),
+            borderRadius: AppRadius.smR,
             child: SizedBox(
               width: 48,
               height: 72,
@@ -48,57 +48,100 @@ class MediaListTile extends StatelessWidget {
                   ? CachedNetworkImage(
                       imageUrl: imageUrl!,
                       httpHeaders: httpHeaders,
+                      memCacheHeight: thumbCacheH,
                       fit: BoxFit.cover,
-                      errorWidget: (_, __, ___) => const Icon(Icons.movie),
+                      errorWidget: (_, __, ___) => ColoredBox(
+                        color: cs.surfaceContainerHighest,
+                        child: Icon(Icons.movie_outlined,
+                            color: cs.onSurfaceVariant, size: 22),
+                      ),
                     )
-                  : const ColoredBox(color: Colors.black26, child: Icon(Icons.movie)),
+                  : ColoredBox(
+                      color: cs.surfaceContainerHighest,
+                      child: Icon(Icons.movie_outlined,
+                          color: cs.onSurfaceVariant, size: 22),
+                    ),
             ),
           )
         : (leadingLabel != null
             ? CircleAvatar(
                 radius: 18,
+                backgroundColor: cs.surfaceContainerHigh,
                 child: Text(
                   leadingLabel!,
-                  style: Theme.of(context).textTheme.labelMedium,
+                  style: textTheme.labelMedium?.copyWith(color: cs.onSurface),
                 ),
               )
-            : const Icon(Icons.play_circle_outline));
+            : Icon(Icons.play_circle_outline_rounded,
+                color: cs.onSurfaceVariant));
 
-    final lh = _listTitleLineHeight(context);
-    const gap = 2.0;
-    final titleSlotH = lh * 2 + gap;
     final hasBlock2 = titleBlock2 != null && titleBlock2!.trim().isNotEmpty;
-    final titleStyle = Theme.of(context).textTheme.titleMedium ?? Theme.of(context).textTheme.bodyLarge;
-
-    final titleWidget = SizedBox(
-      height: titleSlotH,
-      width: double.infinity,
-      child: hasBlock2
-          ? Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                SizedBox(
-                  height: lh,
-                  child: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: titleStyle),
-                ),
-                const SizedBox(height: gap),
-                SizedBox(
-                  height: lh,
-                  child: Text(titleBlock2!, maxLines: 1, overflow: TextOverflow.ellipsis, style: titleStyle),
-                ),
-              ],
-            )
-          : Text(title, maxLines: 2, overflow: TextOverflow.ellipsis, style: titleStyle),
+    final titleStyle =
+        (textTheme.titleMedium ?? textTheme.bodyLarge)?.copyWith(
+      color: cs.onSurface,
+      fontWeight: FontWeight.w600,
+    );
+    final subtitleStyle = textTheme.bodySmall?.copyWith(
+      color: cs.onSurfaceVariant,
     );
 
-    return ListTile(
-      onTap: onTap,
-      dense: !showThumbnail,
-      visualDensity: showThumbnail ? null : VisualDensity.compact,
-      minVerticalPadding: showThumbnail ? null : 4,
-      leading: leading,
-      title: titleWidget,
-      subtitle: subtitle != null ? Text(subtitle!, maxLines: 2) : null,
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        child: ConstrainedBox(
+          constraints:
+              BoxConstraints(minHeight: showThumbnail ? 88 : AppSpacing.minTouchTarget),
+          child: Padding(
+            padding: EdgeInsets.symmetric(
+              horizontal: AppSpacing.lg,
+              vertical: showThumbnail ? AppSpacing.sm : AppSpacing.sm,
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                leading,
+                const SizedBox(width: AppSpacing.md),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        title,
+                        maxLines: hasBlock2 ? 1 : 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: titleStyle,
+                      ),
+                      if (hasBlock2) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          titleBlock2!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: titleStyle?.copyWith(
+                            fontWeight: FontWeight.w500,
+                            color: cs.onSurface.withValues(alpha: 0.88),
+                          ),
+                        ),
+                      ],
+                      if (subtitle != null && subtitle!.trim().isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          subtitle!,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: subtitleStyle,
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

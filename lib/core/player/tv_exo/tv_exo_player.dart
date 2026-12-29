@@ -4,6 +4,8 @@ import 'package:flutter/services.dart';
 
 import '../../logging/app_log.dart';
 import '../../../models/emby/emby_subtitle_option.dart';
+import '../exo/exo_perf_event.dart';
+import '../subtitle_style_config.dart';
 
 /// Playback state pushed from native ExoPlayer (Android TV).
 class TvExoPlayerState {
@@ -57,6 +59,9 @@ class _TvExoEventPump {
   final completed = StreamController<void>.broadcast();
   final ready = StreamController<void>.broadcast();
 
+  /// Native `first_frame` / `seek_landed` latency events.
+  final perf = StreamController<ExoPerfEvent>.broadcast();
+
   TvExoPlayerState latest = const TvExoPlayerState();
 
   StreamSubscription<dynamic>? _sub;
@@ -104,6 +109,28 @@ class _TvExoEventPump {
               'displayHdr10=${raw['displayHdr10']} colorMode=${raw['colorMode']} '
               'applied=${raw['hdrApplied']} reason=${raw['reason']}',
         );
+      case 'first_frame':
+      case 'seek_landed':
+        final perfEvent = ExoPerfEvent(
+          kind: event,
+          elapsedMs: (raw['elapsedMs'] as num?)?.toInt() ?? 0,
+          position:
+              Duration(milliseconds: (raw['positionMs'] as num?)?.toInt() ?? 0),
+          fromPosition: raw['fromMs'] == null
+              ? null
+              : Duration(milliseconds: (raw['fromMs'] as num?)?.toInt() ?? 0),
+          requestedPosition: raw['requestedMs'] == null
+              ? null
+              : Duration(
+                  milliseconds: (raw['requestedMs'] as num?)?.toInt() ?? 0),
+        );
+        AppLog.instance.i(
+          'TvExoPlayer',
+          '${perfEvent.kind} native=${perfEvent.elapsedMs}ms '
+              'pos=${perfEvent.position.inMilliseconds}ms '
+              'target=${perfEvent.requestedPosition?.inMilliseconds}',
+        );
+        perf.add(perfEvent);
       default:
         break;
     }
@@ -131,6 +158,9 @@ class TvExoPlayer {
   Stream<void> get completedStream => _pump.completed.stream;
   Stream<void> get readyStream => _pump.ready.stream;
 
+  /// Native first-frame / seek-landed latency events.
+  Stream<ExoPerfEvent> get perfStream => _pump.perf.stream;
+
   TvExoPlayerState get state => _pump.latest;
 
   void startListening() => _pump.attach(sessionId);
@@ -143,11 +173,12 @@ class TvExoPlayer {
     String? subtitleMime,
     bool isHdrContent = false,
     String? videoRange,
+    Duration positionEventInterval = const Duration(milliseconds: 500),
   }) async {
     _pump.latest = const TvExoPlayerState();
     AppLog.instance.i(
       'TvExoPlayer',
-      'setSource url=$url start=${startPosition.inSeconds}s '
+      'setSource url=${AppLog.redactUrl(url)} start=${startPosition.inSeconds}s '
           'subtitle=${subtitleUrl != null} hdr=$isHdrContent range=$videoRange',
     );
     await _method.invokeMethod<void>('setSource', {
@@ -158,21 +189,26 @@ class TvExoPlayer {
       'subtitleMime': subtitleMime,
       'isHdrContent': isHdrContent,
       'videoRange': videoRange,
+      'positionEventIntervalMs': positionEventInterval.inMilliseconds,
       'sessionId': sessionId,
     });
   }
 
-  Future<void> play() => _method.invokeMethod<void>('play');
+  Future<void> play() =>
+      _method.invokeMethod<void>('play', {'sessionId': sessionId});
 
-  Future<void> pause() => _method.invokeMethod<void>('pause');
+  Future<void> pause() =>
+      _method.invokeMethod<void>('pause', {'sessionId': sessionId});
 
   Future<void> seekTo(Duration position) => _method.invokeMethod<void>(
         'seekTo',
-        {'positionMs': position.inMilliseconds},
+        {'positionMs': position.inMilliseconds, 'sessionId': sessionId},
       );
 
-  Future<void> setPlaybackSpeed(double speed) =>
-      _method.invokeMethod<void>('setPlaybackSpeed', {'speed': speed});
+  Future<void> setPlaybackSpeed(double speed) => _method.invokeMethod<void>(
+        'setPlaybackSpeed',
+        {'speed': speed, 'sessionId': sessionId},
+      );
 
   /// 音画同步补偿（音频相对画面的延迟），毫秒；正 = 声音延后。
   Future<void> setAudioDelayMs(int delayMs) =>
@@ -180,6 +216,15 @@ class TvExoPlayer {
         'delayMs': delayMs,
         'sessionId': sessionId,
       });
+
+  Future<void> setSubtitleStyle(
+    SubtitleStyleConfig style, {
+    required double fontScale,
+  }) =>
+      _method.invokeMethod<void>(
+        'setSubtitleStyle',
+        style.toNativeAndroidArgs(fontScale: fontScale),
+      );
 
   Future<void> stop() =>
       _method.invokeMethod<void>('stop', {'sessionId': sessionId});
