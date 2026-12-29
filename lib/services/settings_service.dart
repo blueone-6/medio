@@ -73,6 +73,19 @@ class SettingsService {
   Future<void> setEmbyApiKey(String? v) =>
       _storage.setString(StorageKeys.embyApiKey, v);
 
+  /// Optional pinned SHA-256 certificate fingerprint for self-signed HTTPS
+  /// Emby servers (TOFU). Stored in encrypted credential storage.
+  String? get embyTlsCertSha256 =>
+      _storage.getString(StorageKeys.embyTlsCertSha256);
+
+  Future<void> setEmbyTlsCertSha256(String? v) {
+    final trimmed = v?.trim();
+    return _storage.setString(
+      StorageKeys.embyTlsCertSha256,
+      (trimmed == null || trimmed.isEmpty) ? null : trimmed,
+    );
+  }
+
   bool get hardwareDecoding =>
       _storage.getBool(StorageKeys.hardwareDecoding) ?? true;
 

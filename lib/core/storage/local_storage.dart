@@ -17,6 +17,7 @@ abstract final class StorageKeys {
   static const embyUserId = 'emby_user_id';
   static const embyUserName = 'emby_user_name';
   static const embyApiKey = 'emby_api_key';
+  static const embyTlsCertSha256 = 'emby_tls_cert_sha256';
   static const embyClientDeviceId = 'emby_client_device_id';
 
   static const themeMode = 'theme_mode';
@@ -57,6 +58,7 @@ abstract final class StorageKeys {
   static const Set<String> sensitiveKeys = <String>{
     embyAccessToken,
     embyApiKey,
+    embyTlsCertSha256,
     danmakuAppSecret,
   };
 }

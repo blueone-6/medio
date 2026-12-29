@@ -53,6 +53,7 @@ void main() {
         );
         await storage.setString(StorageKeys.embyAccessToken, 'secret-emby-tok');
         await storage.setString(StorageKeys.embyApiKey, 'secret-api-key');
+        await storage.setString(StorageKeys.embyTlsCertSha256, 'AA:BB:CC:DD');
         await storage.setString(
           StorageKeys.danmakuAppSecret,
           'secret-dandan-key',
@@ -65,6 +66,7 @@ void main() {
         );
         expect(storage.getString(StorageKeys.embyAccessToken), 'secret-emby-tok');
         expect(storage.getString(StorageKeys.embyApiKey), 'secret-api-key');
+        expect(storage.getString(StorageKeys.embyTlsCertSha256), 'AA:BB:CC:DD');
         expect(
           storage.getString(StorageKeys.danmakuAppSecret),
           'secret-dandan-key',

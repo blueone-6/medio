@@ -1,6 +1,7 @@
 import 'package:dio/dio.dart';
 
 import '../core/api/api_exception.dart';
+import '../core/network/emby_tls_pinning.dart';
 
 /// Coarse error category for UI affordances (secondary actions, hints).
 enum UserFacingErrorKind {
@@ -61,6 +62,13 @@ enum HomeLoadSection {
 String userFacingMessage(Object error) => userFacingErrorInfo(error).message;
 
 UserFacingErrorInfo userFacingErrorInfo(Object error) {
+  if (error is EmbyUntrustedCertException) {
+    return UserFacingErrorInfo(
+      kind: UserFacingErrorKind.network,
+      message: error.toString(),
+      hint: '请在服务器配置页核对证书指纹后重新连接',
+    );
+  }
   if (error is ApiException) {
     return _apiExceptionInfo(error);
   }

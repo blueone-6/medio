@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../core/layout/platform_layout.dart';
+import '../core/network/emby_tls_pinning.dart';
 import '../core/network/server_endpoint_switcher.dart';
 import '../core/player/playback_prewarm.dart';
 import '../core/theme/app_radius.dart';
@@ -250,11 +251,124 @@ class _ServerConfigScreenState extends ConsumerState<ServerConfigScreen> {
         );
         context.go('/home');
       }
+    } on EmbyUntrustedCertException catch (e) {
+      if (mounted) setState(() => _busy = false);
+      final trusted = await _confirmUntrustedCert(e);
+      if (trusted && mounted) {
+        await s.setEmbyTlsCertSha256(e.fingerprint);
+        // Ensure Dio uses a fresh connection pool after pinning the cert.
+        ref.invalidate(embyServiceProvider);
+        if (mounted) {
+          setState(() {});
+          await _loginEmby();
+        }
+      } else if (mounted) {
+        _setEmbyError(e.toString());
+      }
+      return;
     } catch (e) {
       _setEmbyError(userFacingMessage(e));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  Future<bool> _confirmUntrustedCert(EmbyUntrustedCertException err) async {
+    if (!mounted) return false;
+    final cs = Theme.of(context).colorScheme;
+    final tt = Theme.of(context).textTheme;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: Row(
+          children: [
+            Icon(
+              err.mismatch
+                  ? Icons.gpp_maybe_rounded
+                  : Icons.verified_user_outlined,
+              color: err.mismatch ? cs.error : cs.primary,
+            ),
+            const SizedBox(width: AppSpacing.sm),
+            Expanded(
+              child: Text(err.mismatch ? '服务器证书已变更' : '验证服务器证书'),
+            ),
+          ],
+        ),
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 460),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  err.mismatch
+                      ? '该服务器返回的证书与之前信任的指纹不一致。若非你本人更换证书，请取消连接。'
+                      : '服务器 ${err.host}:${err.port} 使用自签 HTTPS 证书。请核对以下 SHA-256 指纹无误后再信任：',
+                  style: tt.bodyMedium,
+                ),
+                const SizedBox(height: AppSpacing.md),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(AppSpacing.md),
+                  decoration: BoxDecoration(
+                    color: cs.surfaceContainerHighest,
+                    borderRadius: AppRadius.smR,
+                    border: Border.all(
+                      color: (err.mismatch ? cs.error : cs.outlineVariant)
+                          .withValues(alpha: 0.6),
+                    ),
+                  ),
+                  child: SelectableText(
+                    err.fingerprint,
+                    style: tt.bodySmall?.copyWith(
+                      fontFamily: 'monospace',
+                      height: 1.45,
+                    ),
+                  ),
+                ),
+                if (err.mismatch && err.pinnedFingerprint != null) ...[
+                  const SizedBox(height: AppSpacing.sm),
+                  Text(
+                    '此前信任的指纹：',
+                    style: tt.labelSmall?.copyWith(color: cs.onSurfaceVariant),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    err.pinnedFingerprint!,
+                    style: tt.bodySmall?.copyWith(
+                      fontFamily: 'monospace',
+                      color: cs.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: Text(err.mismatch ? '重新信任并继续' : '信任并继续'),
+          ),
+        ],
+      ),
+    );
+    return confirmed == true;
+  }
+
+  Future<void> _clearPinnedCert() async {
+    final s = ref.read(settingsServiceProvider);
+    await s.setEmbyTlsCertSha256(null);
+    ref.invalidate(embyServiceProvider);
+    if (!mounted) return;
+    setState(() {});
+    _showMessage('已移除固定的服务器证书');
   }
 
   Future<void> _logout() async {
@@ -562,6 +676,41 @@ class _ServerConfigScreenState extends ConsumerState<ServerConfigScreen> {
                           ),
                         ],
                       ),
+                      if ((ref.watch(settingsServiceProvider).embyTlsCertSha256 ??
+                              '')
+                          .isNotEmpty) ...[
+                        const SizedBox(height: AppSpacing.md),
+                        Divider(
+                          height: 1,
+                          color: cs.outlineVariant.withValues(alpha: 0.35),
+                        ),
+                        const SizedBox(height: AppSpacing.sm),
+                        Row(
+                          children: [
+                            Icon(
+                              Icons.verified_user_outlined,
+                              size: 16,
+                              color: cs.primary,
+                            ),
+                            const SizedBox(width: AppSpacing.xs),
+                            Expanded(
+                              child: Text(
+                                '已信任自签证书 · ${_shortFingerprint(ref.watch(settingsServiceProvider).embyTlsCertSha256!)}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .bodySmall
+                                    ?.copyWith(color: cs.onSurfaceVariant),
+                              ),
+                            ),
+                            TextButton(
+                              onPressed: _clearPinnedCert,
+                              child: const Text('移除'),
+                            ),
+                          ],
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -571,5 +720,11 @@ class _ServerConfigScreenState extends ConsumerState<ServerConfigScreen> {
         ),
       ),
     );
+  }
+
+  String _shortFingerprint(String raw) {
+    final t = raw.trim();
+    if (t.length <= 23) return t;
+    return '${t.substring(0, 23)}…';
   }
 }

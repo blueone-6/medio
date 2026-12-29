@@ -80,7 +80,8 @@ Windows Desktop · Android Phone · Android TV
 
 ## 安全与隐私
 
-- **系统级凭据加密**：Emby 访问令牌、API Key 与弹幕密钥通过 **Android KeyStore（AES-256-GCM）** 与 **Windows DPAPI** 原生加密存储，旧版明文配置会在升级后自动无感迁移。
+- **系统级凭据加密**：Emby 访问令牌、API Key、自签证书指纹与弹幕密钥通过 **Android KeyStore（AES-256-GCM）** 与 **Windows DPAPI** 原生加密存储，旧版明文配置会在升级后自动无感迁移。
+- **自签 HTTPS 证书指纹固定（TOFU）**：支持连接纯 IP 或内网自签 HTTPS 的 Emby 服务器；首次连接弹窗核对 SHA-256 证书指纹后加密固定，仅放行匹配主机与指纹，证书变更时主动拦截告警。
 - **日志脱敏保护**：应用内诊断日志与崩溃报告自动脱敏 URL Token、认证请求头、Cookie，导出分享时自动屏蔽公网 IPv4 地址。
 - **本地会话防护**：Android 端默认关闭系统自动云备份（`allowBackup="false"`），避免会话与配置意外同步至第三方云端。
 - **零遥测与纯直连**：不内置广告、不收集使用统计、不经由任何第三方中转服务器；客户端仅与你配置的自托管媒体服务及可选弹幕接口通信。

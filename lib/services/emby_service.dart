@@ -1,3 +1,5 @@
+import 'dart:io' show HandshakeException;
+
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform, visibleForTesting;
@@ -8,6 +10,7 @@ import '../core/logging/app_log.dart';
 import '../core/api/api_client.dart';
 import '../core/api/api_exception.dart';
 import '../core/api/api_interceptor.dart';
+import '../core/network/emby_tls_pinning.dart';
 import '../models/emby/emby_chapter.dart';
 import '../models/emby/emby_device_profile.dart';
 import '../models/emby/emby_library.dart';
@@ -186,8 +189,38 @@ class EmbyService {
       PlaybackPrewarm.clear();
       _subtitleCache.clear();
     } on DioException catch (e) {
+      if (_isTlsCertificateFailure(e)) {
+        final uri = Uri.tryParse(serverUrl);
+        if (uri != null && uri.scheme.toLowerCase() == 'https') {
+          final fingerprint =
+              await EmbyPinnedTlsHttpOverrides.inspectUntrustedCertificate(uri);
+          if (fingerprint != null && fingerprint.isNotEmpty) {
+            final pinned = _settings.embyTlsCertSha256?.trim();
+            final hasPinned = pinned != null && pinned.isNotEmpty;
+            final mismatch =
+                hasPinned && !certFingerprintsMatch(pinned, fingerprint);
+            throw EmbyUntrustedCertException(
+              host: uri.host,
+              port: uri.hasPort ? uri.port : 443,
+              fingerprint: fingerprint,
+              mismatch: mismatch,
+              pinnedFingerprint: hasPinned ? pinned : null,
+            );
+          }
+        }
+      }
       throwApiException(e);
     }
+  }
+
+  static bool _isTlsCertificateFailure(DioException e) {
+    if (e.type == DioExceptionType.badCertificate) return true;
+    final inner = e.error;
+    if (inner is HandshakeException) return true;
+    final text = '${e.message ?? ''} ${inner ?? ''}'.toUpperCase();
+    return text.contains('CERTIFICATE_VERIFY_FAILED') ||
+        text.contains('BAD_CERTIFICATE') ||
+        text.contains('HANDSHAKEEXCEPTION');
   }
 
   Future<List<EmbyLibrary>> getUserViews() async {

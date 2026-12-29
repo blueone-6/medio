@@ -8,7 +8,7 @@ abstract final class AppConfig {
   static const String embyClientName = appName;
 
   /// Sent in `Version="..."` for Emby session / auth.
-  static const String embyClientVersion = '2.0.0+8';
+  static const String embyClientVersion = '2.0.1+9';
 
   /// Subdirectory under the app support directory used for log files.
   ///

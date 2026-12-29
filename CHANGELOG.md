@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.1] - 2026-12-29
+
+### Added
+
+- **Self-Signed HTTPS Certificate Pinning (TOFU + SHA-256)**: Emby servers
+  running pure-IP or LAN self-signed HTTPS certificates can now be verified and
+  trusted via an interactive SHA-256 fingerprint confirmation dialog across
+  Windows, Android Phone, and Android TV. Pinned fingerprints are stored in
+  encrypted platform storage, strictly scoped to configured Emby hosts, and can
+  be reviewed or revoked from Server Settings.
+
 ## [2.0.0] - 2026-12-29
 
 ### Added
@@ -306,6 +317,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Server connection management with multi-server support.
 - Movie, TV, and collection browsing with metadata and backdrop imagery.
 
+[2.0.1]: https://github.com/blueone-6/medio/releases/tag/v2.0.1
 [2.0.0]: https://github.com/blueone-6/medio/releases/tag/v2.0.0
 [1.3.0]: https://github.com/blueone-6/medio/releases/tag/v1.3.0
 [1.2.0]: https://github.com/blueone-6/medio/releases/tag/v1.2.0

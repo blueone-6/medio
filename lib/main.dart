@@ -11,6 +11,7 @@ import 'core/api/provider_retry.dart';
 import 'core/logging/app_log.dart';
 import 'core/logging/crash_reporter.dart';
 import 'core/logging/perf.dart';
+import 'core/network/emby_tls_pinning.dart';
 import 'core/storage/local_storage.dart';
 import 'core/tv/tv_detection.dart';
 import 'providers/settings_provider.dart';
@@ -39,6 +40,7 @@ Future<void> main() async {
 
     final storage = await LocalStorage.open();
     final startupSettings = SettingsService(storage);
+    EmbyPinnedTlsHttpOverrides.install(startupSettings);
     try {
       await PlaybackPreferencesService(storage).migrateLegacyKeys();
     } catch (_) {}
