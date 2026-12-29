@@ -6,6 +6,23 @@ import 'package:media_client/core/player/netdisk_block_cache.dart';
 import 'package:media_client/core/player/netdisk_transport.dart';
 import 'package:media_client/core/player/netdisk_types.dart';
 
+/// Removes a temporary cache directory without failing on Linux when an
+/// unawaited background disk-cache write renames/removes a `.tmp` file mid-walk.
+Future<void> _safeDeleteCacheDir(Directory dir) async {
+  NetdiskTransport.instance.cache = null;
+  for (var attempt = 0; attempt < 4; attempt++) {
+    try {
+      if (await dir.exists()) {
+        await dir.delete(recursive: true);
+      }
+      return;
+    } on FileSystemException {
+      if (attempt == 3) return;
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+    }
+  }
+}
+
 /// Fake CDN that serves explicit byte ranges, records every Range header it
 /// receives, and can be switched into 403 / 307 modes.
 void main() {
@@ -186,9 +203,7 @@ void main() {
 
   test('serves blocks from the disk cache on a second play', () async {
     final cacheDir = await Directory.systemTemp.createTemp('netdisk_cache_2nd');
-    addTearDown(() async {
-      if (await cacheDir.exists()) await cacheDir.delete(recursive: true);
-    });
+    addTearDown(() => _safeDeleteCacheDir(cacheDir));
     NetdiskTransport.instance.cache =
         NetdiskBlockCache(rootDir: cacheDir, limitBytes: 64 * 1024 * 1024);
 
@@ -283,9 +298,7 @@ void main() {
   test('cache hit still answers ranged requests with 206 + content-range',
       () async {
     final cacheDir = await Directory.systemTemp.createTemp('netdisk_cache_seek');
-    addTearDown(() async {
-      if (await cacheDir.exists()) await cacheDir.delete(recursive: true);
-    });
+    addTearDown(() => _safeDeleteCacheDir(cacheDir));
     final cache =
         NetdiskBlockCache(rootDir: cacheDir, limitBytes: 64 * 1024 * 1024);
     NetdiskTransport.instance.cache = cache;
@@ -424,9 +437,7 @@ void main() {
 
   test('a short block in the disk cache is discarded and re-fetched', () async {
     final cacheDir = await Directory.systemTemp.createTemp('netdisk_short_blk');
-    addTearDown(() async {
-      if (await cacheDir.exists()) await cacheDir.delete(recursive: true);
-    });
+    addTearDown(() => _safeDeleteCacheDir(cacheDir));
     final cache =
         NetdiskBlockCache(rootDir: cacheDir, limitBytes: 64 * 1024 * 1024);
     NetdiskTransport.instance.cache = cache;
@@ -704,9 +715,7 @@ void main() {
   test('prewarmHead caches block 0 so opening the next episode skips block 0 fetch',
       () async {
     final cacheDir = await Directory.systemTemp.createTemp('netdisk_prewarm_head');
-    addTearDown(() async {
-      if (await cacheDir.exists()) await cacheDir.delete(recursive: true);
-    });
+    addTearDown(() => _safeDeleteCacheDir(cacheDir));
     NetdiskTransport.instance.cache =
         NetdiskBlockCache(rootDir: cacheDir, limitBytes: 64 * 1024 * 1024);
 
@@ -837,9 +846,7 @@ void main() {
     mode = 'fail_first_b0';
     final cacheDir =
         await Directory.systemTemp.createTemp('netdisk_prewarm_fail_recover');
-    addTearDown(() async {
-      if (await cacheDir.exists()) await cacheDir.delete(recursive: true);
-    });
+    addTearDown(() => _safeDeleteCacheDir(cacheDir));
     NetdiskTransport.instance.cache =
         NetdiskBlockCache(rootDir: cacheDir, limitBytes: 64 * 1024 * 1024);
 
