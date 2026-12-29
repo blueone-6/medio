@@ -5,24 +5,71 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [2.0.0] - 2026-12-29
+
+### Added
+
+- **Design System v2.1 & 8 Curated Themes**: Added 4 Light themes (`Warm Paper`,
+  `Daylight Paper`, `Sage Meadow`, `Blossom Cream`) and 4 Dark themes
+  (`Obsidian Gold`, `True OLED`, `Midnight Slate`, `Vintage Espresso`) with
+  optional system light/dark pairing, live theme previews, monochrome spec
+  badges, and automated WCAG 2.1 AA contrast verification.
+- **Full-Bleed Three-Platform Cinema UI Redesign**: Rebuilt Home, Movies/TV
+  Browse, Media Detail, Search, Settings, Server Config, and Player HUD across
+  Windows Desktop, Android Phone, and Android TV — including Hero Emby Logo &
+  `AmbientTint` glow, TV focus-driven ambient backdrop crossfade, and a dark
+  cinema lock on the player under light themes.
+- **Person Filmography, BoxSet Browsing & Library Interactions**: Added
+  `PersonDetailScreen` for cast/crew filmography, BoxSet collection browsing,
+  Favorite / Played toggles, and reliable series episode auto-locate via
+  dual-source watch anchors.
+- **Skip Intro / Outro & Cinema Next-Episode Card**: Supports server intro/outro
+  markers plus per-series skip memory, floating skip pill, and a bottom-right
+  next-episode transition card.
+- **Chapter Timeline & Preview**: Displays chapter ticks and intro/outro
+  highlights on the scrub bar with hover/drag chapter previews.
+- **Danmaku Overlay (弹弹play)**: Added a restrained cinema danmaku layer with
+  automatic episode matching, manual search, and customizable opacity, speed,
+  font size, and display area.
+- **WYSIWYG Subtitle Styling**: Live preview editor for subtitle font size,
+  stroke, shadow, background opacity, and vertical positioning.
+- **Windows Mini Window & Android Picture-in-Picture (PiP)**: Always-on-top
+  borderless mini player on Windows and native PiP support on Android phones.
+- **Phone-to-TV Cast & Emby Session Remote**: Cast media to active Emby TV
+  sessions and control playback/volume/seek from a handheld remote sheet.
+- **LAN / WAN Dual-Endpoint Auto-Probing**: Configure both LAN and WAN Emby URLs
+  for automatic LAN-first probing on launch and foreground resume.
+- **Native Encrypted Credential Storage**: Emby access tokens, API keys, and
+  danmaku secrets are now stored using Android KeyStore (AES-256-GCM) and
+  Windows DPAPI with transparent one-time migration from legacy preferences.
 
 ### Changed
 
-- **Phone subtitle and A/V offsets use a stepper instead of button lists.** The
-  subtitle-sync and audio-sync sections now show the current offset in the
-  middle with two buttons on each side: a fine ±0.1 s and a coarse ±0.5 s step.
-  Tapping the centred value resets it to zero, so the separate "重置同步" row is
-  gone; steps outside the supported range (and "提前" for embedded/bitmap
-  subtitles) are disabled instead of silently doing nothing.
-- **Desktop/Windows offsets moved into the subtitle and audio menus.** The wide
-  control bar's subtitle/audio buttons now open the same centered sheet as the
-  touch layout instead of a small dropdown, so long labels no longer truncate;
-  the subtitle sheet ends with a 字幕同步 stepper and the audio sheet with a
-  per-source 音画同步 stepper. The stepper is a tighter centered cluster (value
-  in a pill) so the row no longer looks empty, and tapping the value resets it.
-  The audio button stays visible even for single-track files, since its sheet is
-  also where the A/V offset lives.
+- **Unified Cinema Browse & Simplified Home**: Home focuses on Continue Watching
+  and Latest Updates; dedicated Movies/TV browse adds pagination, counts,
+  category filtering, and aligned headers across all three platforms.
+- **Phone & Desktop Subtitle / A/V Offset Steppers**: Consolidated subtitle-sync
+  and per-source A/V-sync controls into a centered ±0.1 s / ±0.5 s stepper
+  inside the subtitle and audio sheets (tap value to reset).
+- **Playback Startup & Seek Performance**: Optimized NetdiskTransport, libmpv
+  (`hwdec=auto-safe` for AV1 resilience), next-episode block-0 prewarm,
+  Android/TV `CLOSEST_SYNC` seeking, and LRU governance for playback
+  preferences.
+- **Updated App Icons**: Refreshed warm-light launcher icons, Android adaptive
+  icons, TV banners, and Windows `.ico`.
+
+### Fixed
+
+- **Emby Resume Ordering**: Requests `UserDataLastPlayedDate` and applies a
+  stable sort in `getResume` so recently watched items stay accurately ordered.
+- **Auth 401 Circuit Breaker & Retry Guard**: Prevents Riverpod retry storms on
+  HTTP 401/403/404/429 responses and short-circuits repeated rejected tokens.
+- **Log & Crash Report Redaction**: Expanded sanitization for query tokens,
+  Authorization/JWT headers, cookies, and public IPv4 addresses on export.
+- **Android TV Hardening**: Improved netdisk relay startup, D-pad playback
+  controls, 1080p sidebar/UI layout, and bogus EOF handling near stream end.
+- **Android Backup Hardening**: Disabled automatic Android cloud backup
+  (`allowBackup="false"`) to protect local session state.
 
 ## [1.3.0] - 2026-10-20
 
@@ -259,6 +306,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Server connection management with multi-server support.
 - Movie, TV, and collection browsing with metadata and backdrop imagery.
 
+[2.0.0]: https://github.com/blueone-6/medio/releases/tag/v2.0.0
+[1.3.0]: https://github.com/blueone-6/medio/releases/tag/v1.3.0
 [1.2.0]: https://github.com/blueone-6/medio/releases/tag/v1.2.0
 [1.1.0]: https://github.com/blueone-6/medio/releases/tag/v1.1.0
 [1.0.0]: https://github.com/blueone-6/medio/releases/tag/v1.0.0
