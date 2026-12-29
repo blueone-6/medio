@@ -8,7 +8,6 @@ import 'core/network/server_endpoint_switcher.dart';
 import 'core/theme/app_theme.dart';
 import 'integrations/mp_facade.dart';
 import 'providers/emby_provider.dart';
-import 'providers/home_recommendation_provider.dart';
 import 'providers/settings_provider.dart';
 import 'router/app_router.dart';
 import 'widgets/ambient_background.dart';
@@ -75,7 +74,6 @@ class _MediaClientAppState extends ConsumerState<MediaClientApp>
         ref.invalidate(embyLibrariesProvider);
         ref.invalidate(embyResumeProvider);
         ref.invalidate(embyLatestProvider);
-        ref.invalidate(homeRecommendationProvider);
       }
     } catch (_) {
       // 切网静默探测失败不影响当前会话

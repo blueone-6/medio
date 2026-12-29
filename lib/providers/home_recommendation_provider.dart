@@ -179,9 +179,7 @@ class HomeRecommendationNotifier extends AsyncNotifier<List<EmbyMediaItem>> {
     // Watch all dependencies synchronously before the first await so Riverpod
     // tracks them reliably and never hits an unmounted ref mid-load.
     final emby = ref.watch(embyServiceProvider);
-    final recentWindow = Duration(
-      days: ref.watch(settingsServiceProvider).recentAddedWindowDays,
-    );
+    const recentWindow = Duration(days: 7);
     final historyIds =
         ref.watch(playHistoryServiceProvider).recentMediaLevelIds(limit: _maxSeeds);
     final resumeFuture = ref.watch(embyResumeProvider.future);

@@ -11,7 +11,6 @@ import '../core/theme/app_spacing.dart';
 import '../core/theme/app_text.dart';
 import '../core/tv/tv_remote_actions.dart';
 import '../providers/emby_provider.dart';
-import '../providers/home_recommendation_provider.dart';
 import '../providers/settings_provider.dart';
 import '../utils/user_facing_error.dart';
 import '../widgets/tv/tv_focus_ring.dart';
@@ -191,7 +190,6 @@ class _ServerConfigScreenState extends ConsumerState<ServerConfigScreen> {
         ref.invalidate(embyLibrariesProvider);
         ref.invalidate(embyResumeProvider);
         ref.invalidate(embyLatestProvider);
-        ref.invalidate(homeRecommendationProvider);
       }
       setState(() {});
       if (summary.emby != null) {
@@ -245,7 +243,6 @@ class _ServerConfigScreenState extends ConsumerState<ServerConfigScreen> {
         ref.invalidate(embyLibrariesProvider);
         ref.invalidate(embyResumeProvider);
         ref.invalidate(embyLatestProvider);
-        ref.invalidate(homeRecommendationProvider);
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Emby 登录成功')),
         );
@@ -383,7 +380,6 @@ class _ServerConfigScreenState extends ConsumerState<ServerConfigScreen> {
     ref.invalidate(embyLibrariesProvider);
     ref.invalidate(embyResumeProvider);
     ref.invalidate(embyLatestProvider);
-    ref.invalidate(homeRecommendationProvider);
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('已清除 Emby 会话')),
     );

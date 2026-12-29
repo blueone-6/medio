@@ -4,7 +4,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/tv/tv_image_cache.dart';
 import '../../models/emby/emby_media_item.dart';
-import '../../providers/settings_provider.dart';
 import '../../services/emby_service.dart';
 import '../home/glass_surface.dart';
 import '../home/home_layout.dart';
@@ -31,9 +30,7 @@ class TvMediaPosterCard extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final showRecent = item.isRecentlyAdded(
-      Duration(days: ref.watch(settingsServiceProvider).recentAddedWindowDays),
-    );
+    final showRecent = item.isRecentlyAdded(const Duration(days: 7));
 
     return LayoutBuilder(
       builder: (context, constraints) {

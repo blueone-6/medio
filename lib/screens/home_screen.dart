@@ -12,7 +12,6 @@ import '../integrations/mp_facade.dart';
 import '../models/emby/emby_library.dart';
 import '../models/emby/emby_media_item.dart';
 import '../providers/emby_provider.dart';
-import '../providers/home_recommendation_provider.dart';
 import '../providers/settings_provider.dart';
 import '../services/emby_service.dart';
 import '../utils/library_selection.dart';
@@ -145,7 +144,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     if (!hasEmbyCred) return;
     ref.invalidate(embyResumeProvider);
     ref.invalidate(embyLatestProvider);
-    ref.invalidate(homeRecommendationProvider);
     MpFacade.instance.refreshNotifications(ref);
   }
 
@@ -158,7 +156,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       ref.invalidate(embyLibrariesProvider);
       ref.invalidate(embyResumeProvider);
       ref.invalidate(embyLatestProvider);
-      ref.invalidate(homeRecommendationProvider);
       ref.invalidate(embyLibraryCategoryCoverProvider);
       ref.invalidate(embyItemProvider);
       ref.invalidate(embySeasonsProvider);
@@ -172,7 +169,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       if (_desktopNav == HomePcNavItem.home) {
         await Future.wait([
           ref.read(embyResumeProvider.future),
-          ref.read(homeRecommendationProvider.future),
+          ref.read(embyLatestProvider.future),
         ]);
       } else if (_desktopNav == HomePcNavItem.titles && libs.isNotEmpty) {
         // 影视页自行分页：递增 token 让内嵌分页网格重拉第一页，

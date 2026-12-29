@@ -11,7 +11,6 @@ import '../../core/theme/app_spacing.dart';
 import '../../core/theme/app_text.dart';
 import '../../models/emby/emby_media_item.dart';
 import '../../providers/home_recommendation_provider.dart';
-import '../../providers/settings_provider.dart';
 import '../../services/emby_service.dart';
 import '../../utils/media_navigation.dart';
 import '../../utils/user_facing_error.dart';
@@ -579,9 +578,7 @@ class _HomeRecommendCardState extends ConsumerState<HomeRecommendCard> {
 
         // 静态 badge 层 — v2.1 Clean Poster Rule: 单角最多 1 枚克制胶囊（新入库或评分），
         // 不再在左上角叠类型标签抢夺海报视觉。
-        final recentWindow = Duration(
-          days: ref.read(settingsServiceProvider).recentAddedWindowDays,
-        );
+        const recentWindow = Duration(days: 7);
         final showRecent = item.isRecentlyAdded(recentWindow);
         final staticBadges = [
           if (showRecent)

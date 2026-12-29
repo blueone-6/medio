@@ -6,7 +6,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../models/emby/emby_media_item.dart';
 import '../../providers/emby_provider.dart';
 import '../../providers/home_hub_section_provider.dart';
-import '../../providers/home_recommendation_provider.dart';
 import '../../providers/settings_provider.dart';
 import 'series_watch_anchor.dart';
 
@@ -71,7 +70,6 @@ void schedulePlayerHomeDataRefresh(
       try {
         container.invalidate(embyResumeProvider);
         container.invalidate(homeHubSectionProvider('recent'));
-        container.invalidate(homeRecommendationProvider);
         final sid = seriesId?.trim();
         if (sid != null && sid.isNotEmpty) {
           container.invalidate(embySeriesWatchStateProvider(sid));

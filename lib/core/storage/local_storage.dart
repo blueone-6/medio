@@ -38,7 +38,6 @@ abstract final class StorageKeys {
   static const autoSkipIntroDefault = 'auto_skip_intro_default';
   static const playbackPreferences = 'playback_preferences_json';
   static const homeRecentPlayLimit = 'home_recent_play_limit';
-  static const recentAddedWindowDays = 'recent_added_window_days';
   static const autoPlayNext = 'auto_play_next';
   static const audioPassthrough = 'audio_passthrough';
   static const dolbyVisionLibplacebo = 'dolby_vision_libplacebo';

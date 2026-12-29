@@ -5,7 +5,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/tv/tv_image_cache.dart';
 import '../../models/emby/emby_media_item.dart';
 import '../../providers/emby_provider.dart';
-import '../../providers/settings_provider.dart';
 import '../../services/emby_service.dart';
 import '../home/home_layout.dart';
 import '../home/home_media_type_badge.dart';
@@ -55,9 +54,7 @@ class TvGridPosterCard extends ConsumerWidget {
     final url = _resolveImageUrl(ref, requestH);
     final memCacheH = TvImageCache.memCachePosterHeightPx(context, posterHeight);
     final memCacheW = TvImageCache.memCachePosterWidthPx(context, posterHeight);
-    final recentWindow = Duration(
-      days: ref.read(settingsServiceProvider).recentAddedWindowDays,
-    );
+    const recentWindow = Duration(days: 7);
     final showRecent =
         !item.isLibraryBrowseCategory && item.isRecentlyAdded(recentWindow);
     final rating = !item.isLibraryBrowseCategory ? item.mediaCardRatingText : null;
