@@ -9,9 +9,10 @@ Windows Desktop · Android Phone · Android TV
 [![CI](https://github.com/blueone-6/medio/actions/workflows/ci.yml/badge.svg)](https://github.com/blueone-6/medio/actions/workflows/ci.yml)
 [![Release](https://github.com/blueone-6/medio/actions/workflows/release.yml/badge.svg)](https://github.com/blueone-6/medio/actions/workflows/release.yml)
 [![Latest Release](https://img.shields.io/github/v/release/blueone-6/medio?label=release)](https://github.com/blueone-6/medio/releases)
+[![Telegram](https://img.shields.io/badge/Telegram-@medio__player-26A5E4?logo=telegram&logoColor=white)](https://t.me/medio_player)
 [![License](https://img.shields.io/github/license/blueone-6/medio)](LICENSE)
 
-[核心特性](#核心特性) · [平台支持](#平台支持) · [下载安装](#下载与安装) · [操作指南](#快捷操作) · [安全与隐私](#安全与隐私) · [本地构建](#从源码构建)
+[核心特性](#核心特性) · [平台支持](#平台支持) · [下载安装](#下载与安装) · [操作指南](#快捷操作) · [安全与隐私](#安全与隐私) · [更新与反馈](#更新与反馈) · [本地构建](#从源码构建)
 
 </div>
 
@@ -128,6 +129,11 @@ flutter test --exclude-tags integration
 ## 技术栈
 
 Flutter · Riverpod · go_router · Dio · media_kit (`libmpv`) · AndroidX Media3 (ExoPlayer) · Material 3
+
+## 更新与反馈
+
+- **Telegram 频道**：[@medio_player](https://t.me/medio_player)（新版本发布与更新动态）
+- **问题反馈与建议**：[GitHub Issues](https://github.com/blueone-6/medio/issues)
 
 ## 文档与合规
 
